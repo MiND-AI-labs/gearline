@@ -1,6 +1,6 @@
 // Service worker : met le jeu en cache pour jouer hors connexion.
 // Change CACHE à chaque nouvelle version pour forcer la mise à jour.
-const CACHE = 'gearline-mro-v2.8c';
+const CACHE = 'gearline-mro-v3.2';
 const FILES = ['./', './index.html', './manifest.json',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './game.js'];
 
