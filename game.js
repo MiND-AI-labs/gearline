@@ -343,6 +343,17 @@ function served(m, g) {   // un poste est desservi si une allée reliée à la r
 const craneAt = (tx, ty) => { for (const id of S.cranes || []) { const s = SECTORS.find(z => z.id === id); if (s && inR(s.r, tx, ty)) return s; } return null; };
 const mCenterTile = m => { const [w, h] = dims(m); return [Math.floor(m.x + w / 2), Math.floor(m.y + h / 2)]; };
 const outPos = m => { const [w, h] = dims(m); return (m.x + w) < MAP_W ? [(m.x + w) * T + 9, (m.y + h / 2) * T] : [m.x * T - 9, (m.y + h / 2) * T]; };
+function rebalance() {
+  const byT = {}, ld = m => m.q.length + (m.job ? 1 : 0) + S.lifts.filter(l => l.tgt && l.tgt.mid === m.id).length;
+  for (const m of S.machines) if (!m.lock && !(S.day < (m.down || 0)) && served(m)) (byT[m.t] = byT[m.t] || []).push(m);
+  for (const t in byT) {
+    const ms = byT[t]; if (ms.length < 2) continue; ms.sort((a, b) => ld(b) - ld(a)); const A = ms[0], B = ms[ms.length - 1];
+    if (!A.q.length || ld(A) - ld(B) < 2) continue;
+    const jid = A.q[A.q.length - 1], j = J(jid); if (!j || j.kind === 'part' || j.state !== 'queue') continue;
+    A.q.pop(); const [cx, cy] = machineCenter(A); j.px = cx; j.py = cy; j.state = 'ready'; j.readyAt = S.day; j.qAt = null; j.rebal = (j.rebal || 0) + 1;
+    if (!QUIET) toast(`⇄ Délestage ${MT[t].short} : un train en file part vers le poste le moins chargé`);
+  }
+}
 function target(j) {
   const op = j.ops[0];
   if (op === 'lib') return {mid: null, x: EXPP[0], y: EXPP[1]};
@@ -466,6 +477,8 @@ function step(dt, offline) {
   for (const b of BAYS) { const st = S.bays[b.id]; if (st.end !== null && S.day >= st.end) { st.open = true; st.end = null; toast(`🏗️ Travée ${b.id} aménagée : nouvel espace disponible`, 'good'); snd('cash'); } }
   for (const k in S.audits) if (S.day >= S.audits[k]) { delete S.audits[k]; S.unlocked[k] = true; toast(`🧾 Agrément obtenu : ${PROGS[k].name}`, 'good'); snd('cash'); }
   // commandes et offres
+  // délestage : un train en file passe vers un poste du même type moins chargé
+  if (S.day >= (S.nextBal || 0)) { S.nextBal = S.day + 1; rebalance(); }
   // contrats : commandes automatiques et appels d'offres
   contractTick();
   S.orders = S.orders.filter(o => o.status !== 'done' || S.jobs.some(j => j.oid === o.id)).slice(-80);
@@ -2128,7 +2141,8 @@ function fmt(v) { return Math.abs(v) >= 1000 ? nf2.format(v / 1000) + ' M€' : 
 const dd = d => { d = Math.ceil(d); return d <= 0 ? 'aujourd’hui' : `${d} j`; };
 const stockTxt = () => PK.filter(k => S.stock[k]).map(k => `${S.stock[k]} ${PROGS[k].name.toLowerCase()}`).join(', ') || 'vide';
 function set(id, t) { const e = $(id); if (e && e.textContent !== t) e.textContent = t; }
-function toast(msg, kind, ref) { if (QUIET) return; try { if (S && S.log) { S.log.unshift({d: S.day, t: msg, k: kind || '', ref: ref || null}); if (S.log.length > 80) S.log.length = 80; S.unread = (S.unread || 0) + 1; } } catch (e) {} const t = document.createElement('div'); t.className = 'toast ' + (kind || ''); t.textContent = msg + (ref ? '  ▸ rapport' : ''); if (ref) { t.classList.add('lnk'); t.onclick = () => openReportH(ref); } const b = $('toasts'); b.appendChild(t); while (b.children.length > 2) b.firstChild.remove(); setTimeout(() => t.remove(), 3200); }
+const LOWRX = /^(🛬|🔁|📦 Train livré|🤝|📅|⇄|⬆|💾|🔒|🔓|🚜|📐|🗑|🔧 Essais)/;   // messages courants : journal seulement en mode « essentielles »
+function toast(msg, kind, ref) { if (QUIET) return; try { if (S && S.log) { S.log.unshift({d: S.day, t: msg, k: kind || '', ref: ref || null}); if (S.log.length > 80) S.log.length = 80; S.unread = (S.unread || 0) + 1; } } catch (e) {} if (S && S.opts && S.opts.notif !== 'all' && kind !== 'badt' && LOWRX.test(msg) && S.tuto.done) return; const t = document.createElement('div'); t.className = 'toast ' + (kind || ''); t.textContent = msg + (ref ? '  ▸ rapport' : ''); if (ref) { t.classList.add('lnk'); t.onclick = () => openReportH(ref); } const b = $('toasts'); b.appendChild(t); while (b.children.length > 2) b.firstChild.remove(); setTimeout(() => t.remove(), 3200); }
 
 let resetArmedAt = 0;
 let tab = 'usine', panelSig = '', sheetKind = null, sheetSig = '';
@@ -2182,9 +2196,11 @@ function panelContrats() {
   const act = S.contracts.filter(c => c.status === 'actif'), L = loadModel();
   if (!S.tuto.done && !act.length && S.offers.length) ctab = 'off';
   const tabs = `<div class="seg" style="margin-bottom:10px"><button data-a="ctab" data-id="cur" class="${ctab === 'cur' ? 'on' : ''}" style="flex:1">En cours (${act.length})</button><button data-a="ctab" data-id="off" class="${ctab === 'off' ? 'on' : ''}" style="flex:1">Appels d’offres (${S.offers.length})</button><button data-a="ctab" data-id="liv" class="${ctab === 'liv' ? 'on' : ''}" style="flex:1">Livrés</button></div>`;
-  const head = `<div class="card" data-a="load" style="cursor:pointer"><div class="row sb"><h3>Charge atelier</h3><b class="${loadCls(L.pct)}" style="font-size:18px">${pctTxt(L.pct)}</b></div>
-    <div class="bar ${L.pct > 100 ? 'r' : (L.pct > 85 ? 'y' : 'g')}" style="margin:6px 0"><i style="width:${Math.min(100, isFinite(L.pct) ? L.pct : 100)}%"></i></div>
-    <div class="xs mut">Demande de tes contrats rapportée à la capacité des postes. Goulot : <b>${L.t ? MT[L.t].short : '–'}</b>. Au-delà de 100 %, les files s’allongent et le TAT grimpe. Touche pour le détail ▸</div></div>`;
+  const ks = [...new Set(S.contracts.filter(c => c.status === 'actif').map(c => c.client))], sa = satAvg();
+  const head = (S.alv || 1) >= 2 ? `<div class="card"><div class="row sb"><h3>Satisfaction clients</h3><b style="font-size:18px;color:${sa == null ? 'inherit' : TIERS[tierOf(sa)].col}">${sa == null ? '–' : Math.round(sa) + ' %'}</b></div>
+    ${ks.map(k => `<div class="srow2"><span>${CLIENTS[k].name}</span><span class="bar"><i style="width:${S.rep[k]}%;background:${TIERS[tierOf(S.rep[k])].col}"></i></span><b style="color:${TIERS[tierOf(S.rep[k])].col}">${Math.round(S.rep[k])} %</b></div>`).join('') || '<div class="xs mut">Aucun contrat actif.</div>'}
+    <div class="xs mut" style="margin-top:4px">Moyenne de tes clients. Chaque palier change les prix, les volumes et les renouvellements.</div></div>`
+    : '<div class="card lockc"><h3>Satisfaction clients</h3><div class="xs mut" style="margin-top:4px">Se débloque au niveau 2 : chaque compagnie aura sa jauge, qui fait évoluer ses contrats.</div></div>';
   if (ctab === 'liv') return tabs + (S.history.length ? S.history.map(h => `<div class="card"><i class="bar-l" style="background:${h.client ? CLIENTS[h.client].col : '#8ea2c4'}"></i><div class="row sb"><b>${h.client ? CLIENTS[h.client].name : 'Stock'}</b><span class="stars-s">${'★'.repeat(h.ns || 0)}<i>${'★'.repeat(3 - (h.ns || 0))}</i></span></div><div class="xs mut">${PROGS[h.prog].name} · livré J${Math.floor(h.done) + 1} · TAT ${Math.round(h.done - h.created)} / ${h.tat} j · ${h.late ? '<b class="bad">retard</b>' : 'à l’heure'} · +${fmt(h.pay)}</div><div class="btns"><button class="btn alt" data-a="report" data-id="${h.id}">Voir le rapport de révision</button></div></div>`).join('') : '<div class="card sm mut">Aucun train livré pour l’instant. Chaque livraison ajoute ici son rapport de révision.</div>');
   if (ctab === 'off') return tabs + head + (S.offers.map(offerCard).join('') || '<div class="card sm mut">Pas d’appel d’offres pour le moment. De nouveaux clients se présentent régulièrement, et un client satisfait propose de renouveler son contrat.</div>');
   let h = tabs + head;
@@ -2255,6 +2271,8 @@ function panelMenu() {
   <h4>Mode de jeu</h4><div class="modes"><div class="mode on"><b style="color:#1f62b5">Arcade</b><div class="xs mut">Le train circule entier</div></div><div class="mode off"><b style="color:#f3b23f">Réaliste</b><div class="xs mut">Flux éclaté + kitting · bientôt</div></div></div>
   <h4>Réglages</h4><div class="card"><div class="row sb"><span>Effets sonores</span><input type="checkbox" class="tog" data-a="sound" ${S.sound ? 'checked' : ''}></div>
   <div class="row sb" style="margin-top:10px"><span>Menus</span></div>${THEMES()}
+  <div class="row sb" style="margin-top:10px"><span>Notifications</span><div class="seg"><button data-a="notif" data-id="ess" class="${S.opts.notif !== 'all' ? 'on' : ''}">Essentielles</button><button data-a="notif" data-id="all" class="${S.opts.notif === 'all' ? 'on' : ''}">Toutes</button></div></div>
+  <div class="xs mut" style="margin-top:4px">Essentielles : seuls les problèmes et les étapes importantes s’affichent ; le reste va dans le journal 🔔.</div>
   <div class="row sb" style="margin-top:10px"><span>Pause à la livraison</span><div class="seg"><button data-a="pausemode" data-id="auto" class="${(S.opts.pause || 'auto') === 'auto' ? 'on' : ''}">Auto</button><button data-a="pausemode" data-id="always" class="${S.opts.pause === 'always' ? 'on' : ''}">Toujours</button><button data-a="pausemode" data-id="never" class="${S.opts.pause === 'never' ? 'on' : ''}">Jamais</button></div></div>
   <div class="xs mut" style="margin-top:4px">Auto : les 5 premières livraisons, les AOG et les livraisons 3 étoiles. Sinon une notification, à relire dans le journal 🔔.</div>
   <div class="row sb" style="margin-top:10px"><span>Aléas (pannes, retards…)</span><div class="seg"><button data-a="events" data-id="on" class="${S.opts.events !== false ? 'on' : ''}">Activés</button><button data-a="events" data-id="off" class="${S.opts.events === false ? 'on' : ''}">Désactivés</button></div></div>
@@ -2352,6 +2370,41 @@ function machineHtml(id) {
     ${m.q.length >= 2 ? diagHtml('queue', d.op) : ''}
     <div class="btns">${m.lvl < 3 ? `<button class="btn" data-a="upgrade" data-id="${m.id}" data-cost="${uc}">Améliorer · ${fmt(uc)}</button>` : '<button class="btn" disabled>Niveau max</button>'}<button class="btn ${m.lock ? '' : 'danger'}" data-a="lock" data-id="${m.id}">${m.lock ? 'Lever la consignation' : '🔒 Consigner'}</button></div>
     <div class="btns"><button class="btn alt" data-a="closesheet">Fermer</button></div>`;
+}
+let chargeOpen = null;   // types dépliés dans la fenêtre Charge (par défaut : le goulot)
+function chargePct(v) { return isFinite(v) ? Math.round(v * 100) + ' %' : '∞'; }
+function chargeCls(v) { return v < .85 ? 'g' : (v <= 1 ? 'y' : 'r'); }
+function openCharge(keep) {   // charge de l'atelier : postes, niveaux, capacité face aux contrats
+  const sh = $('sheet'), sc = keep ? sh.scrollTop : 0;
+  const L = loadModel(), ms = S.machines, wip = S.jobs.filter(j => j.kind === 'train').length, waitL = S.jobs.filter(j => j.waitLift).length;
+  if (!chargeOpen) chargeOpen = new Set(L.t ? [L.t] : []);
+  const types = MT_ORDER.filter(t => L.by[t] != null || ms.some(m => m.t === t)).sort((x, y) => (L.by[y] || 0) - (L.by[x] || 0));
+  const avg = ms.length ? ms.reduce((a, m) => a + m.lvl, 0) / ms.length : 0;
+  const tile = (lab, val, cls) => `<div class="cks"><b class="${cls || ''}">${val}</b><span>${lab}</span></div>`;
+  const head = `<div class="ckg">${tile('charge', L.t ? chargePct(L.pct / 100) : '–', L.pct > 100 ? 'bad' : '')}${tile('postes', ms.length)}${tile('niveau moyen', 'N' + nf1.format(avg))}${tile('encours', wip, waitL >= 3 ? 'bad' : '')}</div>`;
+  const rows = types.map(t => {
+    const list = ms.filter(m => m.t === t), n = list.length, v = L.by[t] != null ? L.by[t] : 0, c = n ? chargeCls(v) : 'r', open = chargeOpen.has(t);
+    const q = list.reduce((a, m) => a + m.q.length, 0), down = list.filter(m => S.day < (m.down || 0)).length, lock = list.filter(m => m.lock).length;
+    const st = [t === L.t && v > .85 ? '<b class="bad">goulot</b>' : '', q ? q + ' en file' : '', down ? '🔧 ' + down + ' en panne' : '', lock ? '🔒 ' + lock + ' consigné' + (lock > 1 ? 's' : '') : '', !n ? '<b class="bad">aucun poste</b>' : (L.by[t] == null ? 'pas de demande' : '')].filter(Boolean).join(' · ');
+    const pills = list.map(m => `<i class="lvp l${m.lvl}">N${m.lvl}</i>`).join('');
+    let body = '';
+    if (open) {
+      const det = list.map((m, k) => { const dn = S.day < (m.down || 0);
+        return `<div class="ckm"><span><b>n°${k + 1}</b> <span class="stars-s">${'★'.repeat(m.lvl)}<i>${'★'.repeat(3 - m.lvl)}</i></span>${dn ? ' 🔧' : ''}${m.lock ? ' 🔒' : ''}</span><span class="xs mut">occ. ${Math.round(m.util * 100)} % · file ${m.q.length}</span><button class="btn alt sm2" data-a="mview" data-id="${m.id}">📍 Voir</button></div>`; }).join('');
+      const cap = capOf(t), up = list.filter(m => m.lvl < 3).sort((x, y) => x.lvl - y.lvl || y.q.length - x.q.length)[0];
+      const adm = admWait({prog: 'reg'}, MT[t].op), bc = buyCost(t), va = loadModel(null, t).by[t];
+      const acts = (up ? `<button class="btn sm2" data-a="cup" data-id="${up.id}" data-cost="${upCost(up)}">⬆ Améliorer n°${list.indexOf(up) + 1} · ${fmt(upCost(up))}${L.by[t] != null ? `<small>→ ${chargePct(v * cap / (cap + .3))}</small>` : ''}</button>` : '')
+        + `<button class="btn ${up ? 'alt ' : ''}sm2" data-a="cadd" data-id="${t}">＋ poste · ${fmt(bc)}${va != null ? `<small>→ ${chargePct(va)}</small>` : ''}</button>`;
+      body = `<div class="ckd">${det}${n ? `<div class="xs mut" style="margin:4px 0 2px">Délai de lancement ≈ ${Math.round(adm)} j${list.some(m => m.lvl < 3) ? ' · un poste N2/N3 le réduit' : ''}</div>` : '<div class="xs mut">Aucun poste de ce type : tes contrats ne peuvent pas avancer.</div>'}<div class="cka">${acts}</div></div>`;
+    }
+    return `<div class="ckr${open ? ' on' : ''}${!n ? ' miss' : ''}"><button class="ckh" data-a="ctog" data-id="${t}"><span class="ckn"><b>${MT[t].short}</b> <span class="xs mut">×${n}</span></span><span class="bar ${c}"><i style="width:${n ? Math.min(100, isFinite(v) ? v * 100 : 100) : 100}%"></i></span><b class="ckp ${c === 'r' ? 'bad' : ''}">${n ? (L.by[t] != null ? chargePct(v) : '0 %') : '–'}</b><span class="ckc">${open ? '▾' : '▸'}</span><span class="ckl">${pills}<span class="xs mut">${st}</span></span></button>${body}</div>`;
+  }).join('');
+  const msg = !L.t ? 'Pas encore de contrat : la charge se calcule à partir de tes engagements.' : (L.pct > 100 ? `<b>${MT[L.t].short}</b> ne peut pas suivre tes contrats : ajoute un poste de ce type, améliore-le, ou signe moins.` : (L.pct > 85 ? `<b>${MT[L.t].short}</b> approche de la saturation : prudence avant de signer un nouveau contrat.` : 'Ta capacité suit tes contrats. Garde un œil sur l’encours : trop de trains en même temps, et ils attendent.'));
+  openSheet('charge', `<div class="row sb"><h3>Charge atelier</h3><span class="xs mut">demande des contrats / capacité</span></div>${head}${rows}
+    ${waitL ? `<div class="xs ${waitL >= 3 ? 'bad' : 'mut'}" style="margin-top:6px">${waitL} train${waitL > 1 ? 's' : ''} en attente de chariot</div>` : ''}
+    <div class="card" style="margin-top:10px;background:var(--card2)"><div class="row" style="gap:10px">${AVATAR(18, 'mickael')}<div class="sm">${msg}</div></div></div>
+    <div class="btns"><button class="btn alt" data-a="trains">🚂 Voir l’encours</button><button class="btn alt" data-a="closesheet">Fermer</button></div>`);
+  liveUpdate(sh); if (keep) sh.scrollTop = sc;
 }
 function openLoad() {
   const L = loadInfo(false), bn = bottleneck(L), mx = Math.max(6, ...Object.values(L).map(x => x.work));
@@ -2534,7 +2587,7 @@ function openTrain(id) {   // fiche d'un train : où il en est, prévision, acti
     <div class="btns"><button class="btn" data-a="tfollow" data-id="${j.id}">🎥 Suivre ce train</button></div>`);
   liveUpdate($('sheet'));
 }
-const VERSION = '3.2', VER_KEY = 'gearline-mro-ver', OLD_KEYS = ['gearline-mro-v3a', 'gearline-mro-v3', 'gearline-mro-v2'];
+const VERSION = '3.3', VER_KEY = 'gearline-mro-ver', OLD_KEYS = ['gearline-mro-v3a', 'gearline-mro-v3', 'gearline-mro-v2'];
 function checkVersion() {   // première ouverture d'une nouvelle version : on explique ce qui change
   let seen = null, old = false; try { seen = localStorage.getItem(VER_KEY); old = OLD_KEYS.some(k => localStorage.getItem(k)); localStorage.setItem(VER_KEY, VERSION); } catch (e) {}
   if (seen === VERSION) return;
@@ -2542,7 +2595,8 @@ function checkVersion() {   // première ouverture d'une nouvelle version : on e
   if (old) try { for (const k of OLD_KEYS) localStorage.removeItem(k); } catch (e) {}
 }
 function openNews(fromOld) {
-  const L = [['🤝', 'Contrats clients', 'Les compagnies signent des contrats qui lancent leurs commandes toutes seules, plus quelques commandes ponctuelles. Fini le clic à répétition : tu choisis tes engagements selon la charge de l’atelier.'],
+  const L = [['🆕', 'Nouveau en 3.3', 'Vitesse ×½ pour souffler, tuile « Charge atelier » en haut, détaillée par poste et niveau, avec zoom direct sur un poste (la satisfaction est dans Contrats), files réparties automatiquement quand tu ajoutes un poste, notifications plus calmes (réglable dans Menu).'],
+    ['🤝', 'Contrats clients', 'Les compagnies signent des contrats qui lancent leurs commandes toutes seules, plus quelques commandes ponctuelles. Fini le clic à répétition : tu choisis tes engagements selon la charge de l’atelier.'],
     ['⭐', 'Étoiles, séries et satisfaction', 'Chaque train livré est noté sur 3 étoiles (délai, coût, qualité). Les livraisons à l’heure d’affilée augmentent tes gains. Chaque client a sa jauge de satisfaction.'],
     ['⏱', 'Le TAT au cœur du jeu', 'Un train reste d’abord près de 200 jours chez nous, surtout à attendre. À toi de descendre vers 45 jours. Les paliers suivent ta performance… et Andréas observe.'],
     ['📈', 'Progression', 'Niveaux d’atelier, objectifs du mois de Mickael, arbre d’améliorations (Méthodes, Outillages, Approvisionnement).'],
@@ -2637,6 +2691,12 @@ const ACT = {
   closepanel: () => setTab('usine'),
   closesheet: () => { if (sheetKind === 'train') followId = null; closeSheet(); selected = null; },
   speed: id => { setSpeed(+id); snd('click'); emit('speed', +id); },
+  notif: id => { S.opts.notif = id; panelSig = ''; snd('click'); },
+  charge: () => { chargeOpen = null; openCharge(); },
+  ctog: t => { if (chargeOpen.has(t)) chargeOpen.delete(t); else chargeOpen.add(t); snd('click'); openCharge(true); return 'keep'; },
+  mview: id => { const m = M(+id); if (!m) return 'keep'; closeSheet(); if (tab !== 'usine') setTab('usine'); selected = m.id; openMachine(m.id); snd('click'); return 'keep'; },
+  cup: id => { const m = M(+id); if (!m) return 'keep'; const c = upCost(m); if (m.lvl >= 3 || S.money < c) return 'keep'; S.money -= c; m.lvl++; snd('place'); toast(`⬆ ${MT[m.t].short} passé niveau ${m.lvl}`); openCharge(true); return 'keep'; },
+  cadd: t => { if (!MT[t]) return 'keep'; closeSheet(); if (tab !== 'usine') setTab('usine'); enterBuild(); planAdd(t); return 'keep'; },
   sign: id => { signContract(+id); panelSig = ''; },
   decline: id => { declineContract(+id); panelSig = ''; },
   node: id => { buyNode(id); panelSig = ''; },
@@ -2681,7 +2741,7 @@ const ACT = {
   },
   tnext: () => tutoNext(),
   stock: () => openStock(),
-  load: () => openLoad(),
+  load: () => { chargeOpen = null; openCharge(); },
   help: () => openHelp(),
   tipok: () => { tipShown = sayQ.length ? sayQ.shift() : null; renderTuto(); },
   buylift: () => { if (build.on) setTimeout(() => planRefresh(), 0); const c = liftCost(); if (S.money < c || S.lifts.length >= 10) return; S.money -= c; const [x, y] = PARK(S.lifts.length); S.lifts.push({id: S.nid++, x, y, st: 'idle', job: null, tgt: null, path: [], dir: 0, idleT: -1e9}); snd('place'); toast(`🚜 Nouveau chariot élévateur (${S.lifts.length} en service)`, 'good'); if (build.on) { planSig = ''; planRefresh(); } },
@@ -2713,6 +2773,7 @@ const TUTO = [
   {t: 'J’ai mis le jeu en <b>pause</b> pour que tu réfléchisses. Le contrôle a trouvé une <b>fissure</b> sur la contrefiche, et de la corrosion sous le chrome. Choisis comment remplacer la pièce.', short: 'Jeu en pause. Lis le rapport de <b>Pascal</b> ci-dessous, puis choisis comment remplacer la contrefiche.', wait: 'decided', top: true},
   {t: 'Il faut rechromer la tige, mais l’atelier n’a pas de ligne de chromage ! Ouvre <b>Construire</b> : le <b>mode plan</b> s’affiche. J’y ai déjà posé une ligne de chromage dans la <b>zone chimique</b> (bordure rouge). Le jeu reste en pause pendant que tu construis.', short: 'Voici le <b>mode plan</b>. La ligne de chromage est posée dans la <b style="color:#d64545">zone chimique</b> : appui long pour la déplacer si tu veux, puis touche <b>Valider</b> en haut.', wait: 'built', hl: 'nav-build', top: true},
   {t: 'Parfait. Relance le temps, cette fois en <b>×2</b> : le train va finir sa révision (chromage, dégazage, usinage, finition, remontage, essais). Dès que tu veux réfléchir, appuie sur <b>❚❚</b> en bas à droite : tout s’arrête, mais tu peux consulter et construire.', wait: 'deliver', hl: 'speed', top: true},
+  {t: 'Retiens ceci : désormais, plusieurs trains seront en atelier en même temps. C’est ton <b>encours</b>, sur la pastille 🚂 en haut. Plus il grossit, plus chaque train attend, et plus le <b>TAT</b> grimpe. La tuile <b>Charge atelier</b> dit si tes postes ont la capacité de suivre tes contrats : au-delà de 100 %, les files s’allongent. Surveille les deux avant de signer !', btn: 'Compris', hl: 'load', top: true},
   {t: 'Premier train libéré avec sa <b>Form 1</b> ! Chaque livraison est notée sur <b>3 étoiles</b> : délai, coût, qualité. Le jour où cet atelier tiendra les 45 jours… mes tomates me reverront. D’autres compagnies t’attendent dans <b>Contrats</b>. À toi de jouer !', btn: 'Terminer'},
 ];
 let tipShown = null; const sayQ = [];
@@ -2798,7 +2859,7 @@ function hud() {
   set('h-money', fmt(S.money)); $('h-money').style.color = S.money < 0 ? '#ff6b6b' : '';
   const a = tatAvg(); set('h-tat', a == null ? '–' : `${Math.round(a)} j`);
   const td = S.tatPrev != null && a != null ? a - S.tatPrev : null, te = $('h-tat-t'); if (te) { const t = td == null || Math.abs(td) < 1 ? '' : (td < 0 ? `▼${Math.round(-td)}` : `▲${Math.round(td)}`); if (te.textContent !== t) te.textContent = t; te.className = 'tr ' + (td < 0 ? 'ok' : 'bad'); }
-  const sa = satAvg(); set('h-sat', (S.alv || 1) < 2 || sa == null ? '–' : `${Math.round(sa)} %`);
+  { const L = loadModel(), v = L.pct; set('h-load', !L.t ? '–' : (isFinite(v) ? Math.round(v) + ' %' : '∞')); const c = v < 85 ? '#35c98a' : (v <= 100 ? '#f3b23f' : '#ff6b6b'); $('h-load').style.color = L.t ? c : ''; $('h-loadb').style.width = Math.min(100, isFinite(v) ? v : 100) + '%'; $('h-loadb').style.background = c; }
   set('h-lvl', `Niv. ${S.alv || 1}`); { const alv = S.alv || 1, x = $('h-xp'); if (x) x.style.width = (alv >= 5 ? 100 : Math.min(100, ((S.xp || 0) - LV[alv]) / (LV[alv + 1] - LV[alv]) * 100)) + '%'; }
   { const fc = $('followchip'), fj = followId != null && !build.on && $('sheet').classList.contains('hidden') ? J(followId) : null; fc.classList.toggle('hidden', !fj); if (fj) set('fc-t', `🎥 ${jcode(fj)} · ${jstat(fj).t}`); }
   { const u = S.unread || 0, b = $('unread'); if (b) { b.classList.toggle('hidden', !u); b.textContent = u > 9 ? '9+' : u; } }
@@ -2811,7 +2872,7 @@ function hud() {
   set('alerts', S.decisions.length && n === 1 ? `⚠ ${S.decisions.length} décision${S.decisions.length > 1 ? 's' : ''} CND` : (miss.length && n === 1 ? `⚠ Poste manquant : ${MT[OP2MT[miss[0]]].short}` : `⚠ ${n} alerte${n > 1 ? 's' : ''}`));
   { const no = S.tuto.done ? S.offers.length : 0, uo = $('u-off'); uo.classList.toggle('hidden', !no); if (no) set('u-off', `📑 ${no} ${no > 1 ? 'offres' : 'offre'} à étudier ›`); $('urow').classList.toggle('hidden', !no && !n); }
   let goal = '';
-  if (!S.tuto.done && S.tuto.step < 7) goal = ['première révision : suis Andréas', 'signe le contrat d’Aéro Atlantique', 'lance le temps avec ×1', 'suis le train jusqu’au contrôle', 'décide du sort de la contrefiche', 'construis une ligne de chromage', 'livre le premier train'][S.tuto.step];
+  if (!S.tuto.done && S.tuto.step < 8) goal = ['première révision : suis Andréas', 'signe le contrat d’Aéro Atlantique', 'lance le temps avec ×1', 'suis le train jusqu’au contrôle', 'décide du sort de la contrefiche', 'construis une ligne de chromage', 'livre le premier train', 'surveille l’encours et la charge'][S.tuto.step];
   else if (miss.length) goal = `construis : ${MT[OP2MT[miss[0]]].name}`;
   else if (S.decisions.length) goal = 'une décision t’attend au contrôle';
   else if (!S.contracts.some(c => c.status === 'actif') && S.tuto.done) goal = 'signe un contrat (Contrats ▸ Appels d’offres)';
@@ -2823,10 +2884,10 @@ function hud() {
       if (sig !== progSig) { progSig = sig; pg.innerHTML = nr ? ribbonHtml(false, nr) : ''; $('st-chips').innerHTML = (alv >= 2 ? `<div class="chip ${S.streak >= 3 ? 'hot' : ''}" data-a="gomenu">🔥 ×${S.streak || 0}</div>` : '') + (alv >= 3 && S.obj ? `<div class="chip" data-a="gomenu">🎯 ${ob}/${S.obj.length}</div>` : ''); } } }
   // les notifications restent au-dessus de l’élément du bas visible
   const sheetOn = !$('sheet').classList.contains('hidden'); document.body.classList.toggle('sheeton', sheetOn); document.body.classList.toggle('panelon', tab !== 'usine');
-  $('toasts').classList.toggle('sb', !build.on && !sheetOn && tab === 'usine');
-  const bottomEl = build.on ? $('buildbar') : (sheetOn ? $('sheet') : $('nav'));
+  const spOn = !build.on && !sheetOn && tab === 'usine';
+  const bottomEl = build.on ? $('buildbar') : (sheetOn ? $('sheet') : (spOn ? $('speedbox') : $('nav')));
   const tu = $('tuto'), tuBottom = !tu.classList.contains('hidden') && !tu.classList.contains('top') ? innerHeight - tu.getBoundingClientRect().top : 0;
-  $('toasts').style.bottom = (Math.max(bottomEl.offsetHeight, tuBottom) + 8) + 'px';
+  $('toasts').style.bottom = (Math.max(spOn ? innerHeight - bottomEl.getBoundingClientRect().top : bottomEl.offsetHeight, tuBottom) + 8) + 'px';
   const pend = S.decisions.length + S.offers.length;
   const bc = $('b-contr'); bc.classList.toggle('hidden', !pend); set('b-contr', String(pend));
   $('b-prod').classList.toggle('hidden', !PK.some(k => !S.unlocked[k] && !S.audits[k] && reqStatus(k)?.ok && S.money >= PROGS[k].req.cost));
