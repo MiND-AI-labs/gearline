@@ -752,11 +752,27 @@ function wipRec() {   // encours conseillé : trains que tes contrats mettent en
   const L = loadModel().pct / 100; return Math.max(3, Math.round(lt * (L > 1 ? 1 / L : 1)));
 }
 function trainsPerMonth() { return S.contracts.filter(c => c.status === 'actif').reduce((a, c) => a + (isPonct(c) ? c.n / 2 : 30 / c.every), 0); }
-function loadModel(extra, addT) {
+const BKL_H = 60;   // horizon (jours) pour écouler le travail déjà présent dans l'atelier
+function backlogOf() {   // jours-poste restant à faire sur les trains et lots déjà dans l'atelier, par type de poste
+  const B = {}, add = (j, op, mul) => { const t = OP2MT[op]; if (!t || !MT[t] || !PROGS[j.prog]) return; B[t] = (B[t] || 0) + MT[t].days * PROGS[j.prog].f * toolMul() * mul; };
+  const rl = S.mode === 'realiste';
+  for (const j of S.jobs) {
+    if (j.state === 'gone' || j.state === 'lib' || j.state === 'kit') continue;
+    if (j.kind === 'part') { const L = lotOf(j); if (L) for (const op of j.ops) if (op !== 'rem') add(j, op, L.w * RL_SPEED); continue; }
+    if (rl && j.ops.includes('dem')) { add(j, 'dem', 1); for (const op in OPP_RL) if (!['dem', 'rem', 'ess'].includes(op)) add(j, op, OPP_RL[op]); for (const op of j.ops) if (op === 'rem' || op === 'ess') add(j, op, 1); continue; }
+    for (const op of j.ops) add(j, op, 1);
+    if (!rl && j.ops.includes('cnd')) { const pr = OPP(PROGS[j.prog]); for (const op of ['chr', 'deg', 'usi']) add(j, op, pr[op]); }   // pas encore contrôlé : opérations probables
+  }
+  for (const v of lotsTrains()) for (const op of v.ops) add(v, op, 1);   // trains démontés : remontage et essais à venir
+  return B;
+}
+function loadModel(extra, addT) {   // charge = max(demande des contrats, travail déjà dans l'atelier à écouler sur BKL_H jours)
   const D = {}; for (const c of S.contracts.concat(extra ? [extra] : [])) { const d = demandOf(c); for (const t in d) D[t] = (D[t] || 0) + d[t]; }
-  let pct = 0, goul = null; const by = {};
-  for (const t in D) { const cap = capOf(t, t === addT ? 1 : 0); const v = cap ? D[t] / cap : Infinity; by[t] = v; if (v > pct) { pct = v; goul = t; } }
-  return {pct: pct * 100, t: goul, by};
+  const B = backlogOf(), E = {}, H = Math.max(BKL_H, .6 * (tatAvg() || 150));   // l'encours s'écoule sur ~60 % d'un TAT for (const t in extra ? demandOf(extra) : {}) E[t] = 1;
+  let pct = 0, goul = null; const by = {}, bk = {};
+  for (const t of new Set(Object.keys(D).concat(Object.keys(B)))) { const cap = capOf(t, t === addT ? 1 : 0), vd = cap ? (D[t] || 0) / cap : Infinity, vb = cap ? (B[t] || 0) / H / cap : Infinity;
+    const v = Math.max(vd, vb + (extra && E[t] && vb > vd ? demandOf(extra)[t] / cap : 0)); by[t] = v; bk[t] = vb > vd; if (v > pct) { pct = v; goul = t; } }
+  return {pct: pct * 100, t: goul, by, bk, B, H};
 }
 
 // --- évaluation d'une livraison : étoiles, série, satisfaction ---
@@ -1304,6 +1320,7 @@ function npcTap(w) {
   if (w === 'parrot') return parrotTap();
   const n = NPC[w], t = npcTalk[w] || {c: 0, i: -1}, now = performance.now();
   if (now - (t.at || 0) > 5000) t.c = 0; t.c++; t.at = now;
+  if (w === 'arnaud' && S.tuto.done && t.c === 1) setTimeout(() => (S.mode === 'realiste' ? openStore() : openStock()), 900);   // Arnaud : les stocks
   if (w === 'vurpi' && t.c === 7 && !/github\.io$/.test(location.hostname)) { t.c = 0; npcTalk[w] = t; vurpiLab = !vurpiLab; toast(vurpiLab ? '🧪 Labo : easter egg Vurpi actif (maintiens-le pour le déplacer)' : '🧪 Labo : easter egg Vurpi coupé', 'good'); return; }
   if (w === 'andreas' && t.c === 7 && !S.retired && !/github\.io$/.test(location.hostname)) { t.c = 0; npcTalk[w] = t; S.retirePending = true; setSpeed(1); return; }   // Labo : raccourci de test du pot de départ
   let msg;
@@ -2348,8 +2365,6 @@ function renderPalette() {
     const b = document.createElement('button'); b.className = 'bcard'; b.dataset.a = 'padd'; b.dataset.id = t;
     const mc = miniCanvas(t); b.appendChild(mc.c); b.insertAdjacentHTML('beforeend', `<b>${MT[t].short}</b><span data-pc="${t}"></span>`); box.appendChild(b); mc.draw();
   }
-  const b = document.createElement('button'); b.className = 'bcard'; b.dataset.a = 'buylift'; const c = document.createElement('canvas'); c.width = 168; c.height = 92; b.appendChild(c);
-  b.insertAdjacentHTML('beforeend', '<b>Chariot</b><span data-bl="1"></span>'); box.appendChild(b); liftCard(c);
 }
 function planAdd(t) {
   const [wx, wy] = s2w(innerWidth / 2, innerHeight * .38), d = findSpotD(t, Math.floor(wx / T) - 1, Math.floor(wy / T) - 1);
@@ -2385,7 +2400,7 @@ function planRefresh(live) {
   if (!build.on || !plan) return;
   const ch = planDiff(), sd = selD(), lod = lodNow();
   // barre du haut
-  set('pt-title', ch.n ? `${ch.n} modif.` : 'aucune modif.');
+  $('pt-title').innerHTML = `💰 <b style="color:${S.money < Math.max(0, ch.cost) ? '#ff6b6b' : '#e9eff8'}">${fmt(S.money)}</b>${ch.n ? ` · ${ch.n} modif.${ch.cost > 0 ? ` → reste ${fmt(S.money - ch.cost)}` : ''}` : ''}`;   // budget de construction toujours visible
   const vb = $('pt-ok'); vb.textContent = ch.bad.length ? `⚠ ${ch.bad.length} invalide${ch.bad.length > 1 ? 's' : ''}` : (ch.n ? `✓ ${ch.cost >= 0 ? fmt(ch.cost) : '+' + fmt(-ch.cost)}` : '✓ Valider'); vb.disabled = !ch.n || ch.bad.length > 0 || S.money < ch.cost;
   $('pt-undo').disabled = !planHist.length; $('pt-redo').disabled = !planFut.length;
   document.querySelectorAll('#planlayers [data-a=layer]').forEach(b => b.classList.toggle('on', !!PLAN.layers[b.dataset.id]));
@@ -2414,7 +2429,9 @@ function planRefresh(live) {
       ${bad.length ? `<div class="xs badc" style="margin-top:4px">⚠ Non desservi : ${bad.map(d => MT[d.t].short).join(', ')}</div>` : ''}`;
   } else if (PLAN.tab === 'ponts') {
     show('pb-ponts');
-    $('pb-ponts').innerHTML = '<div class="xs mut" style="margin-bottom:6px">Un pont roulant fait les transferts de son îlot sans chariot, et évite +25 % de temps au démontage et au remontage.</div>' + SECTORS.map(z0 => { const own = plan.cranes.includes(z0.id), lock = z0.bay && !S.bays[z0.bay].open, c = craneCost(z0);
+    const rl = S.mode === 'realiste', nL = S.lifts.filter(l => (l.type || 'lift') !== 'cart').length, nC = S.lifts.filter(l => l.type === 'cart').length, lc = liftCost(), full = S.lifts.length >= (rl ? 14 : 10), waitL = S.jobs.filter(j => j.waitLift).length;
+    $('pb-ponts').innerHTML = `<div class="sm" style="font-weight:800;margin-bottom:4px">Chariots</div><div class="sec"><div><b class="sm">${rl ? 'Chariots à lots' : 'Chariots élévateurs'}</b><div class="xs mut">${rl ? `${nC} chariots à lots · ${nL} élévateurs` : `${nL} en service`}${waitL ? ` · <span class="bad">${waitL} en attente d’un chariot</span>` : ''}</div></div>${full ? '<span class="xs mut">maximum atteint</span>' : `<button class="btn" style="flex:none;min-height:30px;padding:4px 10px" data-a="buylift" data-cost="${lc}">+1 · ${fmt(lc)}</button>`}</div>`
+      + '<div class="sm" style="font-weight:800;margin:10px 0 4px">Ponts roulants</div><div class="xs mut" style="margin-bottom:6px">Un pont roulant fait les transferts de son îlot sans chariot, et évite +25 % de temps au démontage et au remontage.</div>' + SECTORS.map(z0 => { const own = plan.cranes.includes(z0.id), lock = z0.bay && !S.bays[z0.bay].open, c = craneCost(z0);
       return `<div class="sec ${PLAN.secHL === z0.id ? 'on' : ''}" data-a="psec" data-id="${z0.id}"><div><b class="sm">${z0.n}</b><div class="xs mut">${z0.r.w} × ${z0.r.h} m${own ? ' · équipé' : ''}</div></div>${lock ? '<span class="xs mut">travée à aménager</span>' : `<button class="btn ${own ? 'alt' : ''}" style="flex:none;min-height:30px;padding:4px 10px" data-a="pcrane" data-id="${z0.id}">${own ? 'Retirer' : fmt(c)}</button>`}</div>`; }).join('');
   } else {
     show('pb-nom'); const L = loadModel();
@@ -2764,6 +2781,7 @@ function openStore() {   // magasin de composants : stock par famille, commandes
       <div class="famb"><button class="btn alt sm2" data-a="sord" data-id="${f.k}" data-cost="${famCost(f.k, st.qty)}">+${st.qty} · ${fmt(famCost(f.k, st.qty))}<small>${ST_DAYS}–${ST_DAYS + 3} j</small></button><button class="btn alt sm2" data-a="sordx" data-id="${f.k}" data-cost="${famCost(f.k, st.qty, true)}">⚡ ${fmt(famCost(f.k, st.qty, true))}<small>${EX_DAYS} j</small></button></div></div>`; }).join('');
   const val = FAMS.reduce((a, f) => a + st.fam[f.k] * f.c, 0);
   openSheet('store', `<div class="row sb"><h3>Magasin · composants</h3><span class="tag">kits en stock</span></div>
+    <div class="row sb card" style="margin-top:6px;background:var(--card2)"><span class="sm">🔁 Rotables (échange standard) : <b>${PK.reduce((a, k) => a + (S.stock[k] || 0), 0)}</b></span><button class="btn alt sm2" style="flex:none" data-a="stock">Voir</button></div>
     <div class="xs mut" style="margin:3px 0 6px">1 kit par remontage (2 kits de joints si fuite au vérin). Le remontage attend s’il en manque.</div>${rows}
     <div class="row sb card" style="margin-top:10px;background:var(--card2)"><div><b class="sm">Réappro automatique</b><div class="xs mut">commande ${st.qty} kits en standard sous ${st.thr} kits</div></div><input type="checkbox" class="tog" data-a="sauto" ${st.auto ? 'checked' : ''}></div>
     <div class="kv" style="margin-top:8px"><span>Stock immobilisé</span><b>${fmt(val)}</b><span>Délais</span><b>standard ${ST_DAYS}–${ST_DAYS + 3} j · express ${EX_DAYS} j (+${Math.round((EX_MUL - 1) * 100)} %)</b></div>
@@ -2840,12 +2858,13 @@ function openCharge(keep, offId) {   // charge de l'atelier : postes, niveaux, c
       const adm = admWait({prog: 'reg'}, MT[t].op), bc = buyCost(t), va = loadModel(EX, t).by[t];
       const acts = (up ? `<button class="btn sm2" data-a="cup" data-id="${up.id}" data-cost="${upCost(up)}">⬆ Améliorer n°${list.indexOf(up) + 1} · ${fmt(upCost(up))}${L.by[t] != null ? `<small>→ ${chargePct(v * cap / (cap + .3))}</small>` : ''}</button>` : '')
         + `<button class="btn ${up ? 'alt ' : ''}sm2" data-a="cadd" data-id="${t}">＋ poste · ${fmt(bc)}${va != null ? `<small>→ ${chargePct(va)}</small>` : ''}</button>`;
-      body = `<div class="ckd">${det}${n ? `<div class="xs mut" style="margin:4px 0 2px">Délai de lancement ≈ ${Math.round(adm)} j${list.some(m => m.lvl < 3) ? ' · un poste N2/N3 le réduit' : ''}</div>` : '<div class="xs mut">Aucun poste de ce type : tes contrats ne peuvent pas avancer.</div>'}<div class="cka">${acts}</div></div>`;
+      const bkd = L.B && L.B[t] ? Math.round(L.B[t] / Math.max(.3, capOf(t))) : 0;
+      body = `<div class="ckd">${det}${bkd ? `<div class="xs ${L.bk && L.bk[t] ? 'bad' : 'mut'}" style="margin:4px 0 2px">Travail déjà dans l’atelier : ≈ ${bkd} j pour ce poste${L.bk && L.bk[t] ? ' · c’est l’encours qui sature' : ''}</div>` : ''}${n ? `<div class="xs mut" style="margin:4px 0 2px">Délai de lancement ≈ ${Math.round(adm)} j${list.some(m => m.lvl < 3) ? ' · un poste N2/N3 le réduit' : ''}</div>` : '<div class="xs mut">Aucun poste de ce type : tes contrats ne peuvent pas avancer.</div>'}<div class="cka">${acts}</div></div>`;
     }
     return `<div class="ckr${open ? ' on' : ''}${!n ? ' miss' : ''}"><button class="ckh" data-a="ctog" data-id="${t}"><span class="ckn"><b>${MT[t].short}</b> <span class="xs mut">×${n}</span></span><span class="bar ${c}"><i style="width:${n ? Math.min(100, isFinite(v) ? v * 100 : 100) : 100}%"></i></span><b class="ckp ${c === 'r' ? 'bad' : ''}">${n ? (L.by[t] != null ? chargePct(v) : '0 %') : '–'}</b><span class="ckc">${open ? '▾' : '▸'}</span><span class="ckl">${pills}<span class="xs mut">${st}</span></span></button>${body}</div>`;
   }).join('');
-  const msg = EX && L.pct > 100 ? `Avec cette offre, <b>${MT[L.t].short}</b> passe à ${chargePct(L.pct / 100)} : améliore-le ou ajoute un poste avant de signer, sinon tous les trains attendront.` : !L.t ? 'Pas encore de contrat : la charge se calcule à partir de tes engagements.' : (L.pct > 100 ? `<b>${MT[L.t].short}</b> ne peut pas suivre tes contrats : ajoute un poste de ce type, améliore-le, ou signe moins.` : (L.pct > 85 ? `<b>${MT[L.t].short}</b> approche de la saturation : prudence avant de signer un nouveau contrat.` : 'Ta capacité suit tes contrats. Garde un œil sur l’encours : trop de trains en même temps, et ils attendent.'));
-  openSheet('charge', `<div class="row sb"><h3>Charge atelier</h3><span class="xs mut">${EX ? `avec l’offre ${CLIENTS[EX.client].name}` : 'demande des contrats / capacité'}</span></div>${EX ? `<div class="xs mut" style="margin-top:3px">Simulation : la charge si tu signes cette offre. Améliore le goulot, puis reviens signer.</div>` : ''}${head}${rows}
+  const msg = !EX && L.t && L.bk && L.bk[L.t] && L.pct > 100 ? `<b>${MT[L.t].short}</b> a ≈ ${Math.round(L.B[L.t] / Math.max(.3, capOf(L.t)))} jours de travail devant lui : l’encours déjà dans l’atelier dépasse ce qu’il peut écouler. N’accepte plus de commande tant que la file n’a pas baissé, et renforce ce poste.` : EX && L.pct > 100 ? `Avec cette offre, <b>${MT[L.t].short}</b> passe à ${chargePct(L.pct / 100)} : améliore-le ou ajoute un poste avant de signer, sinon tous les trains attendront.` : !L.t ? 'Pas encore de contrat : la charge se calcule à partir de tes engagements.' : (L.pct > 100 ? `<b>${MT[L.t].short}</b> ne peut pas suivre tes contrats : ajoute un poste de ce type, améliore-le, ou signe moins.` : (L.pct > 85 ? `<b>${MT[L.t].short}</b> approche de la saturation : prudence avant de signer un nouveau contrat.` : 'Ta capacité suit tes contrats. Garde un œil sur l’encours : trop de trains en même temps, et ils attendent.'));
+  openSheet('charge', `<div class="row sb"><h3>Charge atelier</h3><span class="xs mut">${EX ? `avec l’offre ${CLIENTS[EX.client].name}` : 'contrats et encours / capacité'}</span></div>${EX ? `<div class="xs mut" style="margin-top:3px">Simulation : la charge si tu signes cette offre. Améliore le goulot, puis reviens signer.</div>` : ''}${head}${rows}
     ${waitL ? `<div class="xs ${waitL >= 3 ? 'bad' : 'mut'}" style="margin-top:6px">${waitL} train${waitL > 1 ? 's' : ''} en attente de chariot</div>` : ''}
     <div class="card" style="margin-top:10px;background:var(--card2)"><div class="row" style="gap:10px">${AVATAR(18, 'mickael')}<div class="sm">${msg}</div></div></div>
     <div class="btns">${EX ? `<button class="btn" data-a="sign" data-id="${EX.id}">Signer l’offre</button>` : '<button class="btn alt" data-a="wip">🚂 Voir l’encours</button>'}<button class="btn alt" data-a="closesheet">Fermer</button></div>`);
@@ -2874,7 +2893,7 @@ function openExp() {
   liveUpdate($('sheet'));
 }
 function openStock() {
-  openSheet('stock', `<div class="row sb"><h3>Stock d’échange · rotables</h3><span class="tag t-civ">${PK.reduce((a, k) => a + (S.stock[k] || 0), 0)} trains</span></div>
+  openSheet('stock', `<div class="row sb"><h3>Stock d’échange · rotables</h3><span class="tag t-civ">${PK.reduce((a, k) => a + (S.stock[k] || 0), 0)} trains</span></div>${S.mode === 'realiste' ? '<div class="row sb card" style="margin-top:6px;background:var(--card2)"><span class="sm">📦 Composants de remontage</span><button class="btn alt sm2" style="flex:none" data-a="store">Magasin</button></div>' : ''}
     <p class="sm mut" style="margin:6px 0 4px">Des trains déjà révisés, prêts à partir. Ils servent aux <b>urgences AOG</b> (prime immédiate) et aux <b>échanges standard</b> quand une pièce est rebutée. Après révision, le train échangé revient dans le stock.</p>
     ${PK.filter(k => S.unlocked[k]).map(k => { const c = Math.round(PROGS[k].price * .8); return `<div class="row sb" style="margin:8px 0"><div><b class="sm">${PROGS[k].name}</b><div class="xs mut">${S.stock[k] || 0} en stock</div></div><button class="btn" style="flex:none;min-height:36px;padding:6px 12px" data-a="buystock" data-id="${k}" data-cost="${c}">Racheter · ${fmt(c)}</button></div>`; }).join('')}
     <div class="btns"><button class="btn alt" data-a="closesheet">Fermer</button></div>`);
@@ -3463,9 +3482,9 @@ function hud() {
   set('goal-txt', goal); $('goal').classList.toggle('hidden', !goal);
   { const pg = $('prog'), nr = S.tuto.done ? palierNear() : null; pg.classList.toggle('hidden', !nr);
     { const alv = S.alv || 1, ob = S.obj ? S.obj.filter(o => objState(o).ok).length : 0;
-      const rl = S.mode === 'realiste', smin = rl ? Math.min(...FAMS.map(f => storeS().fam[f.k])) : 0, sblk = rl && S.machines.some(m => m.waitKit);
-      const sig = [Math.round(a || 0), S.pal, alv, S.streak, ob, S.obj ? S.obj.length : 0, nr ? nr.k + nr.d : '', smin, sblk].join();
-      if (sig !== progSig) { progSig = sig; pg.innerHTML = nr ? ribbonHtml(false, nr) : ''; $('st-chips').innerHTML = (alv >= 2 ? `<div class="chip ${S.streak >= 3 ? 'hot' : ''}" data-a="gomenu">🔥 ×${S.streak || 0}</div>` : '') + (alv >= 3 && S.obj ? `<div class="chip" data-a="gomenu">🎯 ${ob}/${S.obj.length}</div>` : '') + (rl ? `<div class="chip ${sblk || smin <= 1 ? 'hot' : ''}" data-a="store">📦 ${sblk ? 'kit manquant' : smin}</div>` : ''); } } }
+      const rl = S.mode === 'realiste', smin = rl ? Math.min(...FAMS.map(f => storeS().fam[f.k])) : 0, sblk = rl && S.machines.some(m => m.waitKit), rot = PK.reduce((a, k) => a + (S.stock[k] || 0), 0);
+      const sig = [Math.round(a || 0), S.pal, alv, S.streak, ob, S.obj ? S.obj.length : 0, nr ? nr.k + nr.d : '', smin, sblk, rot].join();
+      if (sig !== progSig) { progSig = sig; pg.innerHTML = nr ? ribbonHtml(false, nr) : ''; $('st-chips').innerHTML = (alv >= 2 ? `<div class="chip ${S.streak >= 3 ? 'hot' : ''}" data-a="gomenu">🔥 ×${S.streak || 0}</div>` : '') + (alv >= 3 && S.obj ? `<div class="chip" data-a="gomenu">🎯 ${ob}/${S.obj.length}</div>` : '') + (rl ? `<div class="chip ${sblk || smin <= 1 ? 'hot' : ''}" data-a="store">📦 ${sblk ? 'kit manquant' : smin}</div>` : (S.tuto.done ? `<div class="chip" data-a="stock">🔁 ${rot}</div>` : '')); } } }
   // les notifications restent au-dessus de l’élément du bas visible
   const sheetOn = !$('sheet').classList.contains('hidden'); document.body.classList.toggle('sheeton', sheetOn); document.body.classList.toggle('panelon', tab !== 'usine');
   const spOn = !build.on && !sheetOn && tab === 'usine';

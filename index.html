@@ -246,7 +246,7 @@ body.building #hud,body.building #float,body.building #alerts{display:none}
 #buildbar .li{font-size:11.5px;padding:4px 0;border-bottom:1px dashed #21407a}
 .okc{color:#5fe0a8}.badc{color:#ff9a9a;font-weight:800}.wc{color:#ffcf6e}
 .sch{width:100%;border-collapse:collapse;font-size:11px}.sch th{text-align:left;color:#5ab8ff;font-size:9px;text-transform:uppercase;letter-spacing:.4px;padding:5px 3px;border-bottom:1px solid #21407a;cursor:pointer}.sch th.on{color:#fff;text-decoration:underline}.sch td{padding:5px 3px;border-bottom:1px dashed #21407a}.sch tr[data-a]{cursor:pointer}.sch i{font-style:normal;font-size:9px}
-#pb-ponts .sec{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 8px;border:1px solid #21407a;border-radius:10px;margin-bottom:5px;background:#13295a}#pb-ponts .sec.on{border-color:#5ab8ff}
+#pb-ponts .sec{width:auto;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 8px;border:1px solid #21407a;border-radius:10px;margin-bottom:5px;background:#13295a}#pb-ponts .sec.on{border-color:#5ab8ff}#pb-ponts .sec .btn{width:auto;flex:none;margin:0}#pb-ponts .sec>div{flex:1;min-width:0}
 .trow{display:flex;align-items:center;gap:8px;padding:8px 4px;border-bottom:1px solid var(--line);cursor:pointer}.trow>i{width:5px;height:30px;border-radius:3px;flex:none}.trow .tc{display:flex;flex-direction:column;width:70px;flex:none}.trow .tc b{font-size:13px}.trow .ts{display:flex;flex-direction:column;flex:1;font-size:12px;font-weight:700;min-width:0}.trow>b{font-size:13px;white-space:nowrap}
 .steps2{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}.steps2 .st{font-size:10.5px;padding:3px 7px;border-radius:9px;background:var(--card2);border:1px solid var(--line);color:var(--mut)}.steps2 .st.ok{color:var(--ok);border-color:var(--ok)}.steps2 .st.cur{color:#fff;background:#2f8cff;border-color:#2f8cff;font-weight:800}
 .t-pon{background:rgba(127,224,176,.18);color:#1e8a5a}body.dark .t-pon{color:#7fe0b0}
@@ -310,7 +310,7 @@ body.building #speedbox,body.sheeton #speedbox,body.panelon #speedbox{display:no
 <div id="isof" class="hidden"><span id="isof-t">Isolement temporaire</span></div>
 <div id="buildbar" class="hidden">
   <div class="pgrab" data-a="pmin"><i></i></div>
-  <div class="seg" id="pb-tabs"><button data-a="ptab" data-id="postes" class="on">Postes</button><button data-a="ptab" data-id="allees">Allées</button><button data-a="ptab" data-id="ponts">Ponts roulants</button><button data-a="ptab" data-id="nom">📋 Liste</button></div>
+  <div class="seg" id="pb-tabs"><button data-a="ptab" data-id="postes" class="on">Postes</button><button data-a="ptab" data-id="allees">Allées</button><button data-a="ptab" data-id="ponts">Manutention</button><button data-a="ptab" data-id="nom">📋 Liste</button></div>
   <div id="pb-postes"><div id="pb-pal"></div><div id="pb-hint"></div></div>
   <div id="pb-allees" class="hidden"></div>
   <div id="pb-ponts" class="hidden"></div>
