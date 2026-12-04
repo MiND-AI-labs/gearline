@@ -83,6 +83,27 @@ h4{font-size:11px;text-transform:uppercase;letter-spacing:.7px;color:var(--mut);
 .ckd{padding:0 10px 10px}.ckm{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:8px;font-size:12.5px;padding:5px 0;border-top:1px dashed var(--line)}
 .cka{display:flex;gap:6px;margin-top:6px}.cka .btn{flex:1}
 .btn.sm2{padding:7px 9px;font-size:12px;min-height:0}.btn small{display:block;font-size:10.5px;opacity:.8;font-weight:600}
+#cine{display:none;position:fixed;inset:0;z-index:60}body.cine #cine{display:block}
+#cine .cb{position:absolute;left:0;right:0;height:9vh;background:#06122a;transition:height .5s}#cine .cb.t{top:0}#cine .cb.b{bottom:0}
+#skipcine{position:absolute;right:14px;bottom:calc(9vh + 12px);padding:8px 14px;font-size:13px;opacity:.85}
+body.cine #speedbox,body.cine #toasts{visibility:hidden}
+.lotr{display:grid;grid-template-columns:14px 1fr auto auto;gap:8px;align-items:center;padding:7px 0;border-top:1px dashed var(--line);font-size:13px}
+.lsw{width:12px;height:12px;border-radius:3px;display:block}.steps{display:flex;gap:3px;margin-top:3px}.steps u{width:12px;height:5px;border-radius:3px;background:var(--line);text-decoration:none}.steps u.d{background:var(--ok)}.steps u.c{background:var(--warn)}
+.famr{display:grid;grid-template-columns:1fr 34px;gap:4px 10px;align-items:center;padding:8px 0;border-top:1px dashed var(--line);font-size:13px}.famr>b{text-align:right;font-size:16px}.famb{grid-column:1/-1;display:flex;gap:6px}.famb .btn{flex:1}
+.mode[data-a]{cursor:pointer}body.dark .mode.on{background:rgba(127,176,230,.16);border-color:var(--acc)}
+.wipg{position:relative;height:14px;border-radius:7px;background:linear-gradient(90deg,var(--ok) 0 50%,var(--warn) 50% 65%,var(--bad) 65%);margin:12px 0 4px}
+.wipg i{position:absolute;top:-5px;width:4px;height:24px;border-radius:2px;background:#fff;box-shadow:0 0 0 2px #06122a;transform:translateX(-2px)}.wipg u{position:absolute;top:-3px;width:2px;height:20px;background:#06122a;opacity:.6}
+body.spagview #plantop,body.spagview #buildbar,body.spagview #planlayers,body.spagview #tuto,body.spagview #isof{display:none!important}
+#spagbar{position:fixed;left:0;right:0;top:0;z-index:40;padding:calc(env(safe-area-inset-top) + 10px) 12px 10px;background:linear-gradient(#06122a,#06122af0 80%,transparent)}
+.spchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.spchip{display:flex;align-items:center;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:4px 9px;font:700 11.5px system-ui;color:var(--txt)}
+.spchip i{width:14px;height:5px;border-radius:3px;display:block}.spchip i.dash{background:repeating-linear-gradient(90deg,#fff 0 4px,transparent 4px 7px)}.spchip.off{opacity:.4}.spchip.on{box-shadow:0 0 0 2px rgba(255,255,255,.35)}
+#spagpanel{position:fixed;left:0;right:0;bottom:0;z-index:40;max-height:52vh;overflow:auto;background:var(--card);border-radius:20px 20px 0 0;border-top:1px solid var(--line);padding:12px 16px calc(env(safe-area-inset-bottom) + 14px)}
+.spcard{background:var(--card2);border-radius:10px;padding:8px 10px;margin-top:7px;font-size:12px}
+.sptabs{display:flex;gap:5px}.sptabs button{flex:1;padding:6px 0;border-radius:9px;background:var(--card2);border:1px solid var(--line);color:var(--txt);font:700 11.5px system-ui}
+.sprec{border-left:3px solid var(--bad);background:var(--card2);border-radius:8px;padding:7px 9px;margin-top:6px;font-size:12px}.sprec b{display:block;font-size:12.5px}
+.lotq{display:grid;grid-template-columns:96px 1fr 44px;gap:8px;align-items:center;font-size:12.5px;padding:4px 0}.lotq .crit{font-style:normal;font-size:9.5px;font-weight:800;color:#06122a;background:var(--warn);border-radius:6px;padding:1px 5px;margin-left:4px}
+.gb2{height:10px;border-radius:5px;background:#0b1b3a;overflow:hidden}.gb2 i{display:block;height:100%;border-radius:5px}
+.alr{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-top:1px dashed var(--line);font-size:13px}.alr .btn{flex:none}
 .kv{display:grid;grid-template-columns:1fr auto;gap:4px 10px;font-size:12.5px}
 .kv span:nth-child(odd){color:var(--mut)}
 .chk{list-style:none;padding:0;margin:8px 0 0;font-size:12.5px}
@@ -268,7 +289,7 @@ body.building #speedbox,body.sheeton #speedbox,body.panelon #speedbox{display:no
 </header>
 <div id="speedbox">
   <div class="chipday" id="day">Jour 1</div>
-  <div class="seg" id="speed"><button data-a="speed" data-id="0">❚❚</button><button data-a="speed" data-id="0.5">×½</button><button data-a="speed" data-id="1" class="on">×1</button><button data-a="speed" data-id="2">×2</button><button data-a="speed" data-id="4">×4</button></div>
+  <div class="seg" id="speed"><button data-a="speed" data-id="0">❚❚</button><button data-a="speed" data-id="0.125">×1</button><button data-a="speed" data-id="0.5">×4</button><button data-a="speed" data-id="1" class="on">×8</button><button data-a="speed" data-id="2">×16</button></div>
 
 </div>
 <nav id="nav">
@@ -298,6 +319,8 @@ body.building #speedbox,body.sheeton #speedbox,body.panelon #speedbox{display:no
 </div>
 <div id="followchip" class="hidden"><span id="fc-t"></span><button data-a="finfo">Infos</button><button data-a="fstop">✕</button></div>
 <div id="toasts"></div>
+<div id="spagbar" class="hidden"></div><div id="spagpanel" class="hidden"></div>
+<div id="cine"><i class="cb t"></i><i class="cb b"></i><button class="btn alt" id="skipcine" data-a="skipcine">Passer ⏭</button></div>
 <div id="tuto" class="hidden"></div>
 <script src="./game.js"></script>
 </body>

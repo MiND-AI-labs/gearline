@@ -12,7 +12,7 @@ const MAP_W = 34, MAP_H = 40;
 const LIFT_TPD = 60;        // vitesse des chariots élévateurs (cases par jour)
 const HK = 0.7;            // écrasement de la hauteur (vue hybride)
 const SAVE_KEY = 'gearline-mro-v4';
-const CART_TPD = 37;       // vitesse des petits chariots à pièces (mode Réaliste)
+const CART_TPD = 60;       // vitesse des petits chariots à pièces (mode Réaliste)
 
 const R = (x, y, w, h) => ({x, y, w, h});
 const inR = (r, x, y) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
@@ -71,7 +71,21 @@ const CLIENTS = {
 };
 const CK = Object.keys(CLIENTS);
 // Mode Réaliste : au démontage, le train se sépare en pièces qui circulent sur de petits chariots, puis se regroupent au remontage (kitting)
-const PARTS = [{n: 'Tige coulissante', corr: true}, {n: 'Caisson', corr: false}, {n: 'Roues et essieu', corr: false}, {n: 'Contrefiche', fiss: true}];
+// 5 lots : chacun son parcours et sa part du travail d'un train ; temps de passage réduits (RL_SPEED) pour équilibrer la charge
+const LOTS = [
+  {k: 'T', n: 'Tige', w: .30, ops: ['net', 'cnd', 'chr', 'deg', 'usi', 'fin'], len: 'max'},
+  {k: 'C', n: 'Caisson', w: .25, ops: ['net', 'cnd', 'usi', 'deg', 'fin'], len: 'max', joints: true},
+  {k: 'A', n: 'Palette d’axes', w: .20, ops: ['net', 'cnd', 'chr', 'deg', 'usi'], len: 'max'},
+  {k: 'S', n: 'Palette de supports', w: .15, ops: ['net', 'cnd', 'usi', 'fin'], len: 'std', fiss: true},
+  {k: 'P', n: 'Pièces simples', w: .10, ops: ['net', 'cnd', 'fin'], len: 'crt'}];
+const PARTS = LOTS, RL_SPEED = .75;
+const trPt = p => [Math.round(p[0] / T * 10) / 10, Math.round(p[1] / T * 10) / 10];   // point de tracé, en cases
+function traceAdd(j, f, t, pts, crane) { if (!j.trace) j.trace = []; j.trace.push({f, t, c: crane ? 1 : 0, p: pts.map(trPt)}); if (j.trace.length > 40) j.trace.shift(); }
+const lotOf = j => (j && j.kind === 'part' ? LOTS.find(l => l.k === j.lot) : null);
+// Kit de composants neufs (magasin) : un kit par remontage ; stock par famille, commandes standard ou express
+const FAMS = [{k: 'joi', n: 'Joints', c: .12}, {k: 'bag', n: 'Bagues', c: .2}, {k: 'gra', n: 'Graisseurs', c: .05}, {k: 'vis', n: 'Vis et écrous', c: .05}, {k: 'gou', n: 'Goupilles, freins', c: .04}];
+const ST_DAYS = 5, EX_DAYS = 2, EX_MUL = 1.7;
+const newStore = () => ({fam: {joi: 8, bag: 8, gra: 8, vis: 8, gou: 8}, auto: true, thr: 4, qty: 6, ord: [], warned: {}});
 
 // =====================================================================
 // 2. ÉTAT
@@ -98,7 +112,7 @@ function newState(mode = 'arcade') {
     id: s.nid++, client, prog, qty, price: PROGS[prog].price, margin: PROGS[prog].margin, tat: PROGS[prog].tat,
     type: 'normal', status: 'carnet', launchBy: launchIn, deadline: null, delivered: 0}, extra));
   const carrier = (type, i) => { const [x, y] = PARK(i); s.lifts.push({id: s.nid++, type, x, y, st: 'idle', job: null, tgt: null, path: [], dir: 0, idleT: 9}); };
-  if (mode === 'realiste') { carrier('lift', 0); carrier('lift', 1); for (let i = 2; i < 6; i++) carrier('cart', i); }
+  if (mode === 'realiste') { carrier('lift', 0); carrier('lift', 1); for (let i = 2; i < 8; i++) carrier('cart', i); s.store = newStore(); }
   else for (let i = 0; i < 3; i++) carrier('lift', i);
   // premier appel d'offres (tutoriel) : contrat cadencé Aéro Atlantique
   s.offers.push({id: s.nid++, client: 'aa', type: 'cad', progs: ['reg'], n: 6, every: 30, tat: 210, price: 50, margin: .22, expires: 1e9, tuto: true});
@@ -110,7 +124,8 @@ const dims = m => (m.r ? [MT[m.t].h, MT[m.t].w] : [MT[m.t].w, MT[m.t].h]);
 const countType = t => S.machines.filter(m => m.t === t).length;
 const buyCost = t => Math.round(MT[t].cost * Math.pow(1.6, countType(t)));
 const upCost = m => Math.round(MT[m.t].cost * .8 * m.lvl);
-const liftCost = () => Math.round(25 * Math.pow(1.5, Math.max(0, S.lifts.filter(l => l.type !== 'cart').length - 3)));
+const liftCost = () => (S.mode === 'realiste' ? Math.round(15 * Math.pow(1.3, Math.max(0, S.lifts.filter(l => l.type === 'cart').length - 6)))   // mode Réaliste : on achète des petits chariots à lots
+  : Math.round(25 * Math.pow(1.5, Math.max(0, S.lifts.filter(l => l.type !== 'cart').length - 3))));
 const repAvg = () => CK.reduce((a, k) => a + S.rep[k], 0) / CK.length;
 const machineCenter = m => { const [w, h] = dims(m); return [(m.x + w / 2) * T, (m.y + h / 2) * T]; };
 const RECP = [(REC.x + REC.w) * T - 12, (REC.y + REC.h / 2) * T], EXPP = [(EXP.x + EXP.w) * T - 12, (EXP.y + 2) * T];
@@ -148,6 +163,7 @@ function canPlace(t, x, y, r, ignoreId) {
 // =====================================================================
 let QUIET = false;
 const emit = (ev, data) => tutoEvent(ev, data);
+const TRK = [];   // camions qui repartent après avoir déposé un train (affichage seulement)
 
 function spawnJob(order, extra = {}) {
   const j = Object.assign({
@@ -164,20 +180,17 @@ function launchOrder(o) {
   if (o.status !== 'carnet') return;
   o.status = 'encours'; o.deadline = S.day + o.tat;
   for (let i = 0; i < o.qty; i++) spawnJob(o, {waitUntil: S.day + i * .3});
-  anim('in', CLIENTS[o.client].col);
   snd('click'); toast(`🛬 ${CLIENTS[o.client].name} : ${o.qty} train${o.qty > 1 ? 's' : ''} en route vers la réception`);
   emit('launch', o);
 }
 
 function discoveries(j) {
   const p = PROGS[j.prog]; let d = {corr: false, usure: false, fiss: false, joints: false};
-  const part = j.kind === 'part' ? PARTS.find(x => x.n === j.part) : null;
+  const part = lotOf(j);
   if (j.tutoJob && !part) d = {corr: true, usure: false, fiss: true, joints: false};
-  else if (part) {   // mode Réaliste : chaque pièce a ses propres découvertes
-    d.corr = !!part.corr && Math.random() < .3 + (p.mil ? .15 : 0);
-    d.usure = !!part.corr && Math.random() < .4;
-    d.fiss = !!part.fiss && Math.random() < .1 + p.size * .03;
-    d.joints = part.n === 'Caisson' && Math.random() < .3;
+  else if (part) {   // mode Réaliste : parcours fixe par lot ; seuls la fissure (supports) et les joints (caisson) se découvrent
+    d.fiss = !!part.fiss && (j.tutoJob || Math.random() < .1 + p.size * .03);
+    d.joints = !!part.joints && Math.random() < .3;
   } else {
     d.corr = Math.random() < .3 + (p.mil ? .15 : 0);
     d.usure = Math.random() < .4;
@@ -187,10 +200,10 @@ function discoveries(j) {
   const add = [];
   if (d.corr) add.push('chr', 'deg');
   if (d.corr || d.usure) add.push('usi');
-  j.ops.splice(1, 0, ...add);  // ops[0] = 'cnd' (retiré juste après) → insertion à la suite
+  if (!part) j.ops.splice(1, 0, ...add);  // ops[0] = 'cnd' (retiré juste après) → insertion à la suite
   j.joints = d.joints;
   j.disc = [d.corr && 'Corrosion sous le chrome', d.usure && 'Usure des bagues', d.fiss && 'Fissure de la contrefiche', d.joints && 'Fuite aux joints du vérin'].filter(Boolean);
-  if (d.fiss) { j.state = 'decide'; j.decideAt = S.day; S.decisions.push(j.id); snd('alert'); if (!QUIET) openDecision(j.id); emit('decision', j); }
+  if (d.fiss) { j.state = 'decide'; j.decideAt = S.day; S.decisions.push(j.id); snd('alert'); if (!QUIET && !j.tutoJob) openDecision(j.id); emit('decision', j); }   // tutoriel : on zoome d'abord sur le CND, la fiche s'ouvre ensuite
   else if (j.disc.length) snd('disc');
 }
 
@@ -204,7 +217,7 @@ function decide(jid, choice) {
     toast('🔁 Échange standard : le client reçoit un rotable du stock ; ce train rejoindra le stock après révision', 'good');
   }
   if (j.tl && j.decideAt != null) j.tl.push({op: 'decision', r: j.decideAt, e: S.day});
-  S.money -= cost; j.state = 'wait'; j.waitKind = 'piece'; j.waitAt = S.day; j.waitUntil = S.day + (j.fast ? wait / 3 : wait);
+  S.money -= cost; j.state = 'wait'; j.waitKind = 'piece'; j.waitAt = S.day; j.waitUntil = S.day + (j.tutoJob ? wait / 6 : (j.fast ? wait / 3 : wait));   // tutoriel : délai de pièce raccourci pour la démo
   S.decisions = S.decisions.filter(x => x !== jid);
   closeSheet(); snd('click'); emit('decided', j);
 }
@@ -229,7 +242,8 @@ function finishJob(j) {
     anim('out', CLIENTS[o.client].col, `${ev.late ? 'Retard · ' : ''}${'★'.repeat(ev.ns)}${'☆'.repeat(3 - ev.ns)} +${fmt(ev.pay)}`);
     j.tl = j.tl || []; j.trips = j.trips || []; if (j.qAt != null) j.tl.push({op: 'lib', r: j.readyAt != null ? j.readyAt : j.qAt, a: j.assignAt != null ? j.assignAt : j.qAt, q: j.qAt, s: j.qAt, e: S.day});
     const c = ev.c;
-    S.history.unshift({id: S.nid++, wo: j.wo, oid: j.oid, client: o.client, prog: j.prog, type: o.type, created: j.created, done: S.day, deadline: o.deadline, tat: o.tat, late: ev.late, pay: ev.pay, tl: j.tl, trips: j.trips, dist: Math.round(j.dist || 0), disc: j.disc,
+    for (const h of S.history.slice(11)) { h.trace = null; if (h.lots) for (const L of h.lots) L.tr = null; }
+    S.history.unshift({id: S.nid++, wo: j.wo, oid: j.oid, client: o.client, prog: j.prog, type: o.type, created: j.created, done: S.day, deadline: o.deadline, tat: o.tat, late: ev.late, pay: ev.pay, tl: j.tl, trips: j.trips, dist: Math.round(j.dist || 0), disc: j.disc, trace: j.trace || [], lots: j.lots || null, tuto: !!j.tutoJob,
       stars: ev.stars, ns: ev.ns, annex: ev.annex, budget: ev.budget, bonus: ev.bonus, streak: ev.streak, pen: ev.pen, sat0: ev.sat0, sat1: ev.sat1, retouche: j.retouche || 0, pos: o.pos, cn: c ? c.n : 0, tuto: !!j.tutoJob, xp: 40 + 25 * ev.ns});
     if (S.history.length > 30) S.history.length = 30; j.hist = S.history[0].id;
     (S.obj || []).forEach(x => { if (x.k === 'streak' && S.streak >= x.goal) x.hit = true; });
@@ -239,19 +253,58 @@ function finishJob(j) {
   emit('deliver', j);
 }
 
+// --- magasin de composants (mode Réaliste) ---
+function lotsTrainsCore() { return Object.entries(S.kits || {}).map(([wo, k]) => Object.assign({}, k.base, {wo: +wo, lots: true})); }
+function storeS() { return S.store || (S.store = newStore()); }
+const kitNeed = j => ({joi: j.joints ? 2 : 1, bag: 1, gra: 1, vis: 1, gou: 1});
+function kitMissing(j) { const st = storeS(), nd = kitNeed(j); return FAMS.filter(f => st.fam[f.k] < nd[f.k]).map(f => f.k); }
+function kitTake(j) {   // prélève un kit au magasin ; sinon note les familles manquantes
+  const miss = kitMissing(j); j.kitMiss = miss.length ? miss : null; if (miss.length) { if (!j.kitMissAt) j.kitMissAt = S.day; return false; }
+  const st = storeS(), nd = kitNeed(j); for (const f of FAMS) st.fam[f.k] -= nd[f.k];
+  if (j.kitMissAt != null && j.tl) j.tl.push({op: 'kit', r: j.kitMissAt, e: S.day}); j.kitOk = true; j.kitMissAt = null; return true;
+}
+const famCost = (k, n, ex) => Math.round(FAMS.find(f => f.k === k).c * n * (ex ? EX_MUL : 1) * 100) / 100;
+function storeOrder(k, n, ex, auto) {
+  const st = storeS(), c = famCost(k, n, ex); S.money -= c;
+  st.ord.push({k, n, at: S.day + (ex ? EX_DAYS : ST_DAYS + Math.floor(Math.random() * 4)), ex: !!ex});
+  if (!QUIET && !auto) toast(`📦 Commande : ${n} kits de ${FAMS.find(f => f.k === k).n.toLowerCase()} · ${fmt(c)} · ${ex ? 'express' : 'standard'}`);
+}
+const onOrder = k => storeS().ord.filter(o => o.k === k).reduce((a, o) => a + o.n, 0);
+function storeDay() {
+  const st = storeS();
+  for (const o of st.ord.slice()) if (S.day >= o.at) { st.fam[o.k] += o.n; st.ord.splice(st.ord.indexOf(o), 1); }
+  // remontages à venir : trains en lots et trains au remontage sans kit
+  const up = lotsTrainsCore().concat(S.jobs.filter(j => j.kind === 'train' && j.ops[0] === 'rem' && !j.kitOk));
+  for (const f of FAMS) {
+    const need = up.reduce((a, j) => a + (f.k === 'joi' && j.joints ? 2 : 1), 0), soon = st.fam[f.k] + st.ord.filter(o => o.k === f.k && o.at <= S.day + 6).reduce((a, o) => a + o.n, 0);
+    if (need > soon && !st.alerted?.[f.k]) { st.alerted = st.alerted || {}; st.alerted[f.k] = true; const names = up.slice(soon).slice(0, 3).map(j => jcode(j)).join(', ');
+      if (!QUIET) { toast(`🔩 Arnaud : ${f.n.toLowerCase()} pour ${soon} remontage${soon > 1 ? 's' : ''} seulement, ${need} à venir. En attente : ${names}. Commande au magasin !`, 'badt', 'store'); if (typeof say === 'function') say('arnaud', `Attention, rupture de ${f.n.toLowerCase()} en vue : ${names} attendront au remontage. Une commande express arrive en ${EX_DAYS} jours.`, true); } }
+    if (need <= soon && st.alerted) st.alerted[f.k] = false;
+    if (st.auto && st.fam[f.k] + onOrder(f.k) < st.thr) storeOrder(f.k, st.qty, false, true);
+    const low = st.fam[f.k] <= 1 && !onOrder(f.k);
+    if (low && !st.warned[f.k] && !QUIET) { st.warned[f.k] = true; toast(`⚠ Magasin : plus que ${st.fam[f.k]} kit${st.fam[f.k] > 1 ? 's' : ''} de ${f.n.toLowerCase()}, aucune commande en cours`, 'badt'); }
+    if (!low) st.warned[f.k] = false;
+  }
+}
+
 function splitJob(j) {   // mode Réaliste : le train démonté devient des pièces, chacune avec son parcours jusqu'au remontage
   const rest = j.ops.slice(1), cut = rest.indexOf('rem'), upto = cut >= 0 ? rest.slice(0, cut + 1) : rest;
-  S.kits[j.wo] = {n: PARTS.length, got: [], mid: null, after: cut >= 0 ? rest.slice(cut + 1) : [], base: Object.assign({}, j)};
-  for (const p of PARTS) S.jobs.push(Object.assign({}, j, {id: S.nid++, kind: 'part', part: p.n, ops: upto.slice(), state: 'ready', disc: []}));
+  S.kits[j.wo] = {n: LOTS.length, got: [], mid: null, at: S.day, after: cut >= 0 ? rest.slice(cut + 1) : [], base: Object.assign({}, j)};
+  for (const L of LOTS) S.jobs.push(Object.assign({}, j, {id: S.nid++, kind: 'part', part: L.n, lot: L.k, ops: L.ops.concat('rem'), state: 'ready', disc: [], tl: [], trips: [], trace: [], dist: 0, admKey: null, readyAt: S.day, lastMid: j.lastMid || null}));
   j.state = 'gone';
 }
 function kitArrive(j, m) {   // une pièce arrive au remontage : on attend le kit complet
   const k = S.kits[j.wo]; if (!k) return false;
-  k.got.push(j.id); j.state = 'kit'; k.mid = m.id;
+  k.got.push(j.id); j.state = 'kit'; k.mid = m.id; j.kitAt = S.day;
+  if (j.tl) j.tl.push({op: 'kitr', r: j.readyAt != null ? j.readyAt : S.day, a: j.assignAt != null ? j.assignAt : S.day, q: S.day, s: S.day, e: S.day});   // dernier trajet : vers le kitting
   if (k.got.length < k.n) return true;
   const parts = k.got.map(J).filter(Boolean);
+  // le rapport retient le lot le plus long (celui qui complète le kit) pour expliquer la phase « lots »
+  const crit = {lot: lotOf(j) ? lotOf(j).n : '', tl: (j.tl || []).slice()}, t0 = k.at != null ? k.at : (k.base.readyAt || S.day);
+  const tl = (k.base.tl || []).concat([{op: 'lots', r: t0, e: S.day, crit}]);
   const t = Object.assign({}, k.base, {id: S.nid++, kind: 'train', part: null, ops: ['rem'].concat(k.after), state: 'queue', disc: parts.flatMap(p => p.disc),
-    joints: parts.some(p => p.joints), toStock: parts.some(p => p.toStock) || k.base.toStock});
+    joints: parts.some(p => p.joints), toStock: parts.some(p => p.toStock) || k.base.toStock, tl, readyAt: S.day, assignAt: S.day, qAt: S.day, trips: (k.base.trips || []).concat(j.trips || []),
+    lots: parts.map(p => ({k: p.lot, tl: p.tl || [], tr: p.trace || [], s: t0, e: p.kitAt, d: Math.round(p.dist || 0)})), lastMid: m.id});
   if (t.toStock) { t.oid = null; t.client = null; }
   for (const p of parts) p.state = 'gone';
   S.jobs.push(t); m.q.push(t.id); m.q.sort((x, y) => prio(J(y)) - prio(J(x))); delete S.kits[j.wo];
@@ -266,11 +319,11 @@ function genEvent() {
   if (!kinds.length) return null;
   const k = pick(kinds);
   if (k === 'panne') { const m = pick(busy), d = MT[m.t];
-    return {k, mid: m.id, who: 'andreas', title: `Panne · ${d.name}`, text: `${d.name} vient de tomber en panne. ${m.q.length ? `<b>${m.q.length} train${m.q.length > 1 ? 's' : ''}</b> attendent derrière.` : ''} Qu’est-ce qu’on fait ?`,
+    return {k, mid: m.id, who: chief(), title: `Panne · ${d.name}`, text: `${d.name} vient de tomber en panne. ${m.q.length ? `<b>${m.q.length} train${m.q.length > 1 ? 's' : ''}</b> attendent derrière.` : ''} Qu’est-ce qu’on fait ?`,
       opts: [{id: 'express', t: 'Réparation express', s: 'Technicien sur place · arrêt 5 j', cost: c(d.cost * .6), tag: 't-w'}, {id: 'std', t: 'Réparation standard', s: 'Pièce sous 30 jours · arrêt 25 j', cost: c(d.cost * .2), tag: 't-civ'},
         {id: 'degrade', t: 'Tourner en mode dégradé', s: 'Cadence −50 % pendant 40 j · 1 chance sur 3 de casse (50 j d’arrêt)', cost: 0, tag: 't-aog', risky: true}]}; }
   if (k === 'absence') { const m = pick(busy), d = MT[m.t];
-    return {k, mid: m.id, who: 'andreas', title: `Opérateur absent · ${d.short}`, text: `L’opérateur du poste ${d.short} est absent pour vingt jours. Le poste tournera à mi-cadence.`,
+    return {k, mid: m.id, who: chief(), title: `Opérateur absent · ${d.short}`, text: `L’opérateur du poste ${d.short} est absent pour vingt jours. Le poste tournera à mi-cadence.`,
       opts: [{id: 'hs', t: 'Heures supplémentaires', s: 'Un collègue le remplace · cadence normale', cost: c(4), tag: 't-civ'}, {id: 'accept', t: 'Faire avec', s: 'Cadence −50 % pendant 20 j', cost: 0, tag: 't-w'}]}; }
   if (k === 'fourn') { const j = pick(waiting);
     return {k, jid: j.id, who: 'arnaud', title: 'Pièce en retard chez le fournisseur', text: `La pièce neuve pour le train ${j.client ? CLIENTS[j.client].name : 'du stock'} (${PROGS[j.prog].name}) aura <b>30 jours de retard</b>.`,
@@ -289,6 +342,7 @@ function resolveEvent(choice) {
   if (e.k === 'audit' && choice === 'ignore') for (const k of CK) S.rep[k] = Math.max(0, S.rep[k] - 3);
   S.event = null;
 }
+function chief() { return S && S.retired ? 'mickael' : 'andreas'; }   // qui conseille au quotidien (Mickael après le départ d'Andréas)
 function retire() {   // pot de départ : la partie continue, en plus exigeant
   S.retired = true; S.retirePending = false; S.level = 2; S.money += 100;
   for (const k of CK) S.rep[k] = Math.min(100, S.rep[k] + 5);
@@ -388,36 +442,42 @@ function step(dt, offline) {
   S.day += dt;
   S.money -= (.04 + .012 * S.machines.length + .012 * S.lifts.length) * dt;   // frais fixes : personnel, énergie, entretien
   for (const j of S.jobs) {
-    if ((j.state === 'arrive' || j.state === 'wait') && S.day >= j.waitUntil) { if (j.state === 'wait' && j.tl) j.tl.push({op: j.waitKind === 'adm' ? 'adm' : 'piece', f: j.ops[0], r: j.waitAt != null ? j.waitAt : j.waitUntil, e: S.day}); if (j.waitKind === 'adm') j.admKey = j.ops.join(); j.waitKind = null; j.state = 'ready'; j.readyAt = S.day; }
+    if ((j.state === 'arrive' || j.state === 'wait') && S.day >= j.waitUntil) { if (j.state === 'wait' && j.tl) j.tl.push({op: j.waitKind === 'adm' ? 'adm' : 'piece', f: j.ops[0], r: j.waitAt != null ? j.waitAt : j.waitUntil, e: S.day}); if (j.waitKind === 'adm') j.admKey = j.ops.join(); if (j.state === 'arrive' && !QUIET) TRK.push({id: j.id, d: S.day}); j.waitKind = null; j.state = 'ready'; j.readyAt = S.day; }
     if (j.state === 'lib' && S.day >= j.waitUntil) { j.ops.shift(); finishJob(j); }
     if (j.state === 'crane' && j.crane) {
       const c = j.crane, k = Math.min(1, (S.day - c.t0) / Math.max(.001, c.t1 - c.t0)); j.px = c.from[0] + (c.to[0] - c.from[0]) * k; j.py = c.from[1] + (c.to[1] - c.from[1]) * k;
       if (k >= 1) { const m = M(c.mid); if (j.trips) j.trips.push({from: j.last, to: m ? MT[m.t].short : '?', d: Math.round(c.d), crane: true}); j.qAt = S.day; j.crane = null;
-        if (!m) j.state = 'ready'; else { m.q.push(j.id); j.state = 'queue'; m.q.sort((x, y) => prio(J(y)) - prio(J(x))); } }
+        if (!m) j.state = 'ready'; else if (j.kind === 'part' && m.t === 'rem') { [j.px, j.py] = outPos(m); kitArrive(j, m); } else { m.q.push(j.id); j.state = 'queue'; m.q.sort((x, y) => prio(J(y)) - prio(J(x))); } }
     }
   }
   S.jobs = S.jobs.filter(j => j.state !== 'gone');
   // affectation des chariots (priorité aux urgences)
   const ready = S.jobs.filter(j => j.state === 'ready').sort((a, b) => prio(b) - prio(a) || a.created - b.created);
   for (const j of ready) {
+    if (j.state !== 'ready') continue;   // déjà parti dans le convoi d'un autre lot
     // attente de lancement (dossier, gamme, contrôle) avant chaque opération : réduite par l'arbre Méthodes et le niveau des postes
-    if (j.admKey !== j.ops.join() && j.ops.length) { const w = admWait(j, j.ops[0]); j.admKey = j.ops.join(); if (w > .05) { j.state = 'wait'; j.waitKind = 'adm'; j.waitAt = S.day; j.waitUntil = S.day + w; continue; } }
+    if (j.admKey !== j.ops.join() && j.ops.length) {
+      let w = admWait(j, j.ops[0]); j.admKey = j.ops.join();
+      if (j.kind === 'part') { const A = S.admWo || (S.admWo = {}), key = j.wo + ':' + j.ops[0]; if (A[key] != null) w = Math.max(0, A[key] - S.day); else A[key] = S.day + w; }   // un seul dossier par train et par opération
+      if (w > .05) { j.state = 'wait'; j.waitKind = 'adm'; j.waitAt = S.day; j.waitUntil = S.day + w; continue; } }
     const tg = target(j);
     if (!tg) { j.missing = j.ops[0]; continue; }
     j.missing = null;
-    if (tg.mid && j.kind !== 'part') {   // même secteur couvert par un pont roulant : transfert par le pont, sans chariot
+    if (tg.mid) {   // même secteur couvert par un pont roulant : transfert par le pont, sans chariot
       const s1 = craneAt(Math.floor(j.px / T), Math.floor(j.py / T)), tm = M(tg.mid), s2 = tm ? craneAt(...mCenterTile(tm)) : null;
       if (s1 && s1 === s2) {
         S.craneBusy = S.craneBusy || {}; if (S.day < (S.craneBusy[s1.id] || 0)) { j.waitLift = true; continue; }
         const d = Math.hypot(tg.x - j.px, tg.y - j.py) / T, t1 = S.day + (.03 + d / 400) * TK; S.craneBusy[s1.id] = t1;
-        j.waitLift = false; j.state = 'crane'; j.assignAt = S.day; if (j.readyAt == null) j.readyAt = S.day; j.crane = {s: s1.id, from: [j.px, j.py], to: [tg.x, tg.y], t0: S.day, t1, mid: tg.mid, d};
+        j.waitLift = false; j.state = 'crane'; j.assignAt = S.day; if (j.readyAt == null) j.readyAt = S.day; j.crane = {s: s1.id, from: [j.px, j.py], to: [tg.x, tg.y], t0: S.day, t1, mid: tg.mid, d}; traceAdd(j, j.lastMid || null, tg.mid, [[j.px, j.py], [tg.x, tg.y]], true);
         continue;
       }
     }
-    const l = freeLift(j.px, j.py, j.kind === 'part' ? 'cart' : 'lift');
+    const l = j.kind === 'part' ? (freeLift(j.px, j.py, 'cart') || freeLift(j.px, j.py, 'lift')) : freeLift(j.px, j.py, 'lift');   // les lots prennent un petit chariot, ou un élévateur libre
     if (!l) { j.waitLift = true; continue; }
     j.waitLift = false; j.state = 'assigned'; j.assignAt = S.day; if (j.readyAt == null) j.readyAt = S.day;
-    l.st = 'pick'; l.job = j.id; l.tgt = tg; l.path = route([l.x, l.y], [j.px, j.py]);
+    l.st = 'pick'; l.job = j.id; l.tgt = tg; l.path = route([l.x, l.y], [j.px, j.py]); l.with = [];
+    if (j.kind === 'part') for (const o of ready) if (o !== j && o.state === 'ready' && o.kind === 'part' && o.wo === j.wo && o.ops[0] === j.ops[0] && o.admKey === o.ops.join() && Math.abs(o.px - j.px) + Math.abs(o.py - j.py) < T * 1.5 && l.with.length < 4) {
+      o.waitLift = false; o.state = 'assigned'; o.assignAt = S.day; if (o.readyAt == null) o.readyAt = S.day; l.with.push(o.id); }
   }
   // déplacement des chariots
   S.lifts.forEach((l, i) => {
@@ -425,30 +485,37 @@ function step(dt, offline) {
     const v = (l.type === 'cart' ? CART_TPD : LIFT_TPD) * T * dt * (j && j.fast ? 3 : 1);
     if (l.st === 'idle') { l.idleT += dt; if (l.idleT > 6) { const p = PARK(i); if (Math.abs(l.x - p[0]) + Math.abs(l.y - p[1]) > 4) { l.st = 'park'; l.path = route([l.x, l.y], p); } else l.idleT = -1e9; } return; }
     const x0 = l.x, y0 = l.y, done = moveLift(l, v);
-    if (l.st === 'carry' && j) { j.px = l.x; j.py = l.y; const dd = (Math.abs(l.x - x0) + Math.abs(l.y - y0)) / T; j.dist = (j.dist || 0) + dd; j.legD = (j.legD || 0) + dd; }
+    if (l.st === 'carry' && j) { const dd = (Math.abs(l.x - x0) + Math.abs(l.y - y0)) / T; for (const o of [j].concat((l.with || []).map(J).filter(Boolean))) { o.px = l.x; o.py = l.y; o.dist = (o.dist || 0) + dd; o.legD = (o.legD || 0) + dd; } }
     if (!done) return;
     if (l.st === 'park') { l.st = 'idle'; l.idleT = -1e9; return; }
     if (l.st === 'pick') {
       if (!j) { l.st = 'idle'; l.idleT = 0; l.job = null; l.tgt = null; return; }
-      j.state = 'carried'; l.st = 'carry'; l.path = route([l.x, l.y], [l.tgt.x, l.tgt.y]);
+      j.state = 'carried'; l.st = 'carry'; l.path = route([l.x, l.y], [l.tgt.x, l.tgt.y]); for (const o of (l.with || []).map(J)) if (o) o.state = 'carried';
+      { const pts = [[l.x, l.y]].concat(l.path); for (const o of [j].concat((l.with || []).map(J)).filter(Boolean)) traceAdd(o, o.lastMid || null, l.tgt.mid, pts); }
       return;
     }
     if (l.st === 'carry') {
-      if (j) {
+      const grp = [j].concat((l.with || []).map(J)).filter(Boolean);
+      for (const j of grp) {
+        if (l.tgt.mid && j.lastMid && (j.legD || 0) > 25 && !S.longTrip && M(j.lastMid) && !(S.chap && S.chap.done && S.chap.done.allees)) S.longTrip = {a: j.lastMid, b: l.tgt.mid, d: Math.round(j.legD)};   // chapitre « allées »
         if (j.trips) { const tm = l.tgt.mid === null ? null : M(l.tgt.mid); j.trips.push({from: j.last, to: tm ? MT[tm.t].short : 'Expédition', d: Math.round(j.legD || 0)}); j.legD = 0; j.qAt = S.day; }
         if (l.tgt.mid === null) { j.state = 'lib'; j.waitUntil = S.day + (j.fast ? .7 : 2); [j.px, j.py] = EXPP; }
         else { const m = M(l.tgt.mid); if (!m) { j.state = 'ready'; } else if (j.kind === 'part' && m.t === 'rem') { [j.px, j.py] = outPos(m); kitArrive(j, m); } else { m.q.push(j.id); j.state = 'queue'; m.q.sort((x, y) => prio(J(y)) - prio(J(x))); } }
       }
-      l.st = 'idle'; l.idleT = 0; l.job = null; l.tgt = null;
+      l.st = 'idle'; l.idleT = 0; l.job = null; l.tgt = null; l.with = [];
     }
   });
   // machines
   for (const m of S.machines) {
+    if (!m.job && m.q.length && m.t === 'rem' && S.mode === 'realiste') {   // le remontage démarre seulement avec un kit de composants complet
+      const qi = m.q.findIndex(id => { const x = J(id); return x && (x.kitOk || kitTake(x)); });
+      m.waitKit = qi < 0; if (qi < 0) continue; if (qi > 0) m.q.unshift(m.q.splice(qi, 1)[0]);
+    }
     if (!m.job && m.q.length) {
       const j = J(m.q.shift()); if (!j) continue;
       m.job = j.id; j.state = 'proc'; m.prog = 0; j.procAt = S.day;
       const op = j.ops[0];
-      m.need = MT[m.t].days * PROGS[j.prog].f * (op === 'rem' && j.joints ? 1.3 : 1) / (1 + .3 * (m.lvl - 1)) * (j.fast ? 1 / 3 : 1) * ((m.t === 'dem' || m.t === 'rem') && !craneAt(...mCenterTile(m)) ? 1.25 : 1) * toolMul();
+      m.need = MT[m.t].days * PROGS[j.prog].f * (j.kind === 'part' ? lotOf(j).w * RL_SPEED : 1) * (op === 'rem' && j.joints ? 1.3 : 1) / (1 + .3 * (m.lvl - 1)) * (j.fast ? 1 / 3 : 1) * ((m.t === 'dem' || m.t === 'rem') && !craneAt(...mCenterTile(m)) ? 1.25 : 1) * toolMul();
       emit('proc', {op, j});
     }
     if (m.job) {
@@ -459,7 +526,7 @@ function step(dt, offline) {
         if (j) {
           const op = j.ops[0]; [j.px, j.py] = outPos(m); j.state = 'ready';
           if (j.tl) j.tl.push({op, r: j.readyAt != null ? j.readyAt : j.created, a: j.assignAt != null ? j.assignAt : j.procAt, q: j.qAt != null ? j.qAt : j.procAt, s: j.procAt, e: S.day});
-          j.readyAt = S.day; j.assignAt = null; j.qAt = null; j.last = MT[m.t].short;
+          j.readyAt = S.day; j.assignAt = null; j.qAt = null; j.last = MT[m.t].short; j.lastMid = m.id;
           if (op === 'cnd') discoveries(j);
           if (op === 'ess' && !j.retouche && !j.tutoJob && j.kind === 'train') {   // essais : fuite détectée → retouche au remontage
             const lv = S.machines.reduce((a, x) => a + x.lvl, 0) / Math.max(1, S.machines.length), risk = .14 * qualMul() * (lv >= 2.5 ? .5 : (lv >= 1.5 ? .75 : 1));
@@ -478,7 +545,7 @@ function step(dt, offline) {
   for (const k in S.audits) if (S.day >= S.audits[k]) { delete S.audits[k]; S.unlocked[k] = true; toast(`🧾 Agrément obtenu : ${PROGS[k].name}`, 'good'); snd('cash'); }
   // commandes et offres
   // délestage : un train en file passe vers un poste du même type moins chargé
-  if (S.day >= (S.nextBal || 0)) { S.nextBal = S.day + 1; rebalance(); }
+  if (S.day >= (S.nextBal || 0)) { S.nextBal = S.day + 1; rebalance(); if (S.mode === 'realiste') { storeDay(); if (S.admWo && Object.keys(S.admWo).length > 200) { const live = new Set(S.jobs.map(j => j.wo)); for (const k in S.admWo) if (!live.has(+k.split(':')[0])) delete S.admWo[k]; } } }
   // contrats : commandes automatiques et appels d'offres
   contractTick();
   S.orders = S.orders.filter(o => o.status !== 'done' || S.jobs.some(j => j.oid === o.id)).slice(-80);
@@ -622,7 +689,7 @@ function genContractOffer(o = {}) {
   const price = Math.round(pl.reduce((a, k) => a + PROGS[k].price, 0) / pl.length * pm * (.95 + Math.random() * .15) * priceMul(client) * 10) / 10;
   const tat = Math.round(pl.reduce((a, k) => a + tatReq(k, type === 'dem' ? .9 : (type === 'urg' ? .6 : 1)), 0) / pl.length / 5) * 5;
   const margin = Math.round(pl.reduce((a, k) => a + PROGS[k].margin, 0) / pl.length * 100) / 100;
-  const off = {id: S.nid++, client, type, progs: pl, n, every: Math.round(base * (.9 + Math.random() * .3)), tat, price, margin, expires: S.day + (CTYPE[type].iso ? 15 : 45), renew: !!o.renew, tuto: !!o.tuto, low};
+  const off = {id: S.nid++, client, type, progs: pl, n, every: Math.round(base * (.9 + Math.random() * .3) * (S.mode === 'realiste' && !CTYPE[type].iso ? 1.2 : 1)), tat, price, margin, expires: S.day + (CTYPE[type].iso ? 15 : 45), renew: !!o.renew, tuto: !!o.tuto, low};
   S.offers.push(off);
   return off;
 }
@@ -655,7 +722,7 @@ function contractTick() {
         const o = {id: S.nid++, client: c.client, prog, qty: 1, price: c.price, margin: c.margin, tat, pen: 1, type: aog ? 'aog' : 'normal', urgent: aog, status: 'encours', deadline: S.day + tat, delivered: 0, cid: c.id, pos: c.launched + 1, tuto: c.tuto && c.launched === 0};
         S.orders.push(o); c.launched++;
         spawnJob(o, {waitUntil: S.day + (o.tuto ? .5 : 2), urgent: aog});
-        if (!QUIET) { anim('in', CLIENTS[c.client].col); toast(aog ? `🚨 AOG ${CLIENTS[c.client].name} : train urgent, TAT ${tat} j (pas de rotable en stock)` : `🛬 ${CLIENTS[c.client].name} : train ${o.pos}/${c.n} en route vers la réception`, aog ? 'badt' : ''); }
+        if (!QUIET) { toast(aog ? `🚨 AOG ${CLIENTS[c.client].name} : train urgent, TAT ${tat} j (pas de rotable en stock)` : `🛬 ${CLIENTS[c.client].name} : train ${o.pos}/${c.n} en route vers la réception`, aog ? 'badt' : ''); }
       }
       c.nextAt += c.type === 'dem' ? c.every * (.35 + Math.random() * 1.3) : c.every;
     }
@@ -670,7 +737,8 @@ function contractTick() {
 }
 
 // --- charge de l'atelier : demande des contrats / capacité des postes ---
-const OPP = (p) => ({dem: 1, net: 1, cnd: 1, fin: 1, rem: 1, ess: 1, chr: .3 + (p.mil ? .15 : 0), deg: .3 + (p.mil ? .15 : 0), usi: .6});
+const OPP_RL = (() => { const o = {dem: 1, rem: 1, ess: 1}; for (const L of LOTS) for (const op of L.ops) o[op] = (o[op] || 0) + L.w * RL_SPEED; return o; })();   // charge par opération en mode Réaliste (somme des lots)
+const OPP = (p) => (S && S.mode === 'realiste' ? OPP_RL : {dem: 1, net: 1, cnd: 1, fin: 1, rem: 1, ess: 1, chr: .3 + (p.mil ? .15 : 0), deg: .3 + (p.mil ? .15 : 0), usi: .6});
 function capOf(t, extra = 0) { return S.machines.filter(m => m.t === t).reduce((a, m) => a + 1 + .3 * (m.lvl - 1), 0) + extra; }
 function demandOf(c) {
   const D = {}; if (c.status && c.status !== 'actif') return D; if (c.launched !== undefined && c.launched >= c.n) return D;
@@ -678,6 +746,12 @@ function demandOf(c) {
   for (const k of c.progs) { const p = PROGS[k], pr = OPP(p); for (const op in pr) { const t = OP2MT[op]; D[t] = (D[t] || 0) + MT[t].days * p.f * toolMul() * pr[op] / c.progs.length / div; } }
   return D;
 }
+function wipRec() {   // encours conseillé : trains que tes contrats mettent en atelier en même temps (cadence × objectif de TAT), plafonné par la capacité du goulot
+  const cs = S.contracts.filter(c => c.status === 'actif' && !(c.launched >= c.n)); if (!cs.length) return null;
+  let lt = 0; for (const c of cs) lt += (isPonct(c) ? c.n / 60 : 1 / c.every) * c.tat;
+  const L = loadModel().pct / 100; return Math.max(3, Math.round(lt * (L > 1 ? 1 / L : 1)));
+}
+function trainsPerMonth() { return S.contracts.filter(c => c.status === 'actif').reduce((a, c) => a + (isPonct(c) ? c.n / 2 : 30 / c.every), 0); }
 function loadModel(extra, addT) {
   const D = {}; for (const c of S.contracts.concat(extra ? [extra] : [])) { const d = demandOf(c); for (const t in d) D[t] = (D[t] || 0) + d[t]; }
   let pct = 0, goul = null; const by = {};
@@ -728,10 +802,11 @@ function palierCheck() {
   if (p > S.pal) {
     const first = p > S.palBest; S.pal = p; S.palBest = Math.max(S.palBest, p);
     toast(`🏅 Palier de TAT ${first ? 'atteint' : 'retrouvé'} : ${PALIERS[p].k}`, 'good'); snd('cash');
-    if (first) say('andreas', ['', `${Math.round(a)} jours… On avance. Mes tomates, elles, attendent toujours.`, 'Tu vois ce post-it sur mon bureau ? Il est là depuis longtemps. Quarante-cinq…', 'Quarante-cinq jours. Je n’y croyais plus. Si ça tient… je crois que je vais commander des graines.'][p], true);
+    if (first && S.retired) say('mickael', 'Palier retrouvé. Andréas a envoyé une photo de ses tomates pour fêter ça.', true);
+    else if (first) say('andreas', ['', `${Math.round(a)} jours… On avance. Mes tomates, elles, attendent toujours.`, 'Tu vois ce post-it sur mon bureau ? Il est là depuis longtemps. Quarante-cinq…', 'Quarante-cinq jours. Je n’y croyais plus. Si ça tient… je crois que je vais commander des graines.'][p], true);
   } else if (p < S.pal && a > PALIERS[S.pal].v + 4) {   // petite marge pour éviter les allers-retours
     const old = S.pal; S.pal = p; toast(`📉 Palier « ${PALIERS[old].k} » perdu : TAT moyen ${Math.round(a)} j`, 'badt'); snd('alert');
-    say('andreas', 'Hum… les trains se remettent à attendre. Regarde où ça coince, on peut refaire mieux.');
+    say(chief(), S.retired ? 'Les trains se remettent à attendre. Regardons ensemble où ça coince.' : 'Hum… les trains se remettent à attendre. Regarde où ça coince, on peut refaire mieux.');
   }
 }
 function palierNear() {   // la jauge ne s'affiche qu'à l'approche d'un palier (dans un sens ou dans l'autre)
@@ -796,10 +871,11 @@ function monthEnd() {
   if (S.rec && a != null && tatCount() >= 3 && (S.rec.avg == null || a < S.rec.avg)) S.rec.avg = Math.round(a);
   const trend = S.tatPrev != null && a != null ? a - S.tatPrev : null; S.tatPrev = a; S.lastDel = m.del;
   if (!S.retired && S.serene >= 6) S.retirePending = true;
-  if (S.serene === 2) say('andreas', 'Encore un peu comme ça… et je commence à regarder les graines.', true);
-  if (S.serene === 4) say('andreas', 'Je me suis surpris à feuilleter un catalogue de semences. Ne le dis à personne.', true);
+  if (!S.retired && S.serene === 2) say('andreas', 'Encore un peu comme ça… et je commence à regarder les graines.', true);
+  if (!S.retired && S.serene === 4) say('andreas', 'Je me suis surpris à feuilleter un catalogue de semences. Ne le dis à personne.', true);
   const q = m.n % 3 === 0;
-  const line = S.retirePending ? 'Six mois sous les quarante-cinq jours… Je crois que l’atelier est entre de bonnes mains.'
+  const line = S.retired ? (a == null ? 'Pas assez de livraisons ce mois-ci pour juger.' : (a <= 45 ? 'On tient le cap d’Andréas. Il serait fier.' : (a <= 60 ? 'Ça reste solide. Gardons un œil sur les files.' : 'Le TAT remonte. Je te prépare la liste des postes qui coincent.')))
+    : S.retirePending ? 'Six mois sous les quarante-cinq jours… Je crois que l’atelier est entre de bonnes mains.'
     : (a == null ? 'Pas encore assez de trains livrés pour juger. On continue.' : (a <= 45 ? 'Quarante-cinq jours tenus. Tiens bon, c’est ça qui compte.' : (a <= 80 ? 'Les trains filent. Mes tomates commencent à y croire.' : (a <= 120 ? 'On progresse. Les attentes entre les postes, c’est là que tout se joue.' : 'Un train passe encore beaucoup de temps à attendre chez nous. Regarde les rapports de Mickael.'))));
   const rep = {n: m.n, q, del: m.del, late: m.late, rev: m.rev, tat: a, trend, sat: sa, objs, okN, line, lvl: S.alv, serene: S.serene};
   S.month = {n: m.n + 1, start: S.day, del: 0, late: 0, ontime: 0, rev: 0};
@@ -811,9 +887,16 @@ function monthEnd() {
 
 // --- suivi des trains : code, état, prévision ---
 const jOrder = j => (j.oid ? S.orders.find(o => o.id === j.oid) : null);
-function jcode(j) { if (!j.client) return 'STK'; const o = jOrder(j); return j.client.toUpperCase() + (o && o.pos ? '·' + o.pos : ''); }
+function jcode(j) { const lot = j.kind === 'part' ? '·' + j.lot : ''; if (!j.client) return 'STK' + lot; const o = jOrder(j); return j.client.toUpperCase() + (o && o.pos ? '·' + o.pos : '') + lot; }
+function lotsTrains() {   // mode Réaliste : un train démonté vit sous forme de lots jusqu'au kit complet
+  return Object.entries(S.kits || {}).map(([wo, k]) => Object.assign({}, k.base, {id: -wo, wo: +wo, lots: true, state: 'lots', ops: ['rem'].concat(k.after), kitGot: k.got.length}));
+}
+const trainsAll = () => S.jobs.filter(j => j.kind === 'train').concat(lotsTrains());
 function jstat(j) {
   const op = j.ops[0], n = OPN[op] || '';
+  if (j.state === 'lots') return {ic: '🧩', c: '#7fb0e6', t: `En lots · ${j.kitGot}/${LOTS.length} au kitting`, s: j.created, k: 'lots'};
+  if (j.state === 'queue' && j.kitMiss) return {ic: '🔩', c: '#ff6b6b', t: `Attend un kit : ${j.kitMiss.map(k => FAMS.find(f => f.k === k).n.toLowerCase()).join(', ')}`, s: j.kitMissAt, k: 'kit'};
+  if (j.state === 'kit') return {ic: '✓', c: '#35c98a', t: 'Au kitting, attend les autres lots', s: j.qAt, k: 'kitw'};
   if (j.state === 'arrive') return {ic: '🛬', c: '#7fb0e6', t: 'En route vers la réception', s: j.created};
   if (j.state === 'wait' && j.waitKind === 'adm') return {ic: '⧗', c: '#8ea2c4', t: `Lancement · ${n.toLowerCase()}`, s: j.waitAt, k: 'adm'};
   if (j.state === 'wait') return {ic: '📦', c: '#b48cff', t: 'Attente pièce neuve', s: j.waitAt, k: 'piece'};
@@ -825,10 +908,13 @@ function jstat(j) {
   return {ic: '🚚', c: '#2f8cff', t: j.waitLift ? 'Attend un chariot' : 'Transport', s: j.readyAt, k: 'lift'};
 }
 function jEta(j) {   // jours restants estimés jusqu'à la livraison
+  if (j.lots) { const ps = S.jobs.filter(p => p.kind === 'part' && p.wo === j.wo && p.state !== 'kit');
+    const mp = ps.length ? Math.max(...ps.map(p => jEta(Object.assign({}, p, {ops: p.ops.filter(o => o !== 'rem')})))) : 0;
+    return mp + jEta(Object.assign({}, j, {lots: false, state: 'ready', admKey: null})); }
   let d = 0;
   j.ops.forEach((op, i) => {
     const t = OP2MT[op]; let adm = admWait(j, op), pr = 2;
-    if (t) { const ms = S.machines.filter(m => m.t === t), sp = ms.length ? Math.max(...ms.map(m => 1 + .3 * (m.lvl - 1))) : 1; pr = MT[t].days * PROGS[j.prog].f * toolMul() / sp / (j.fast ? 3 : 1) + 2.5; }
+    if (t) { const ms = S.machines.filter(m => m.t === t), sp = ms.length ? Math.max(...ms.map(m => 1 + .3 * (m.lvl - 1))) : 1; pr = MT[t].days * PROGS[j.prog].f * (j.kind === 'part' ? lotOf(j).w * RL_SPEED : 1) * toolMul() / sp / (j.fast ? 3 : 1) + 2.5; }
     if (i === 0) {
       if (j.state === 'wait' && j.waitKind === 'adm') adm = Math.max(0, j.waitUntil - S.day);
       else if (j.state === 'wait') adm += Math.max(0, j.waitUntil - S.day);
@@ -994,15 +1080,36 @@ function igear(x, y, z, s, tag) {   // train principal : deux roues, essieu, amo
   wheelX(x + 1.98 * s, cy, wz, .56 * s, .42 * s);
 }
 function istand(x, y, tag, s = .82) { ishadow(x, y, 2.6 * s, 1.9 * s); ibox(x, y, 0, 2.6 * s, 1.9 * s, .2, '#56627c'); if (tag) ibox(x, y, .2, 2.6 * s, .12, .06, tag); igear(x + .05, y + .1, .2, s); }
+function ilot(k, x, y, z, tag, n) {   // mode Réaliste : un lot (tige, caisson, palette d'axes, palette de supports, boîte de pièces)
+  const pal = (a, b, c, f) => { ishadow(a, b, .8, .62); ibox(a, b, c, .8, .62, .1, '#b08050', '#c49264'); f(a, b, c + .1); };
+  if (k === 'T') { ishadow(x, y + .1, 1, .32); ibox(x + .05, y + .1, z, .1, .3, .14, '#9a6b3e'); ibox(x + .82, y + .1, z, .1, .3, .14, '#9a6b3e'); ibox(x - .05, y + .17, z + .14, 1.05, .13, .13, '#e7ecf3', '#ffffff'); ibox(x + .95, y + .14, z + .12, .13, .19, .17, '#9aa3ae'); }
+  else if (k === 'C') { ishadow(x, y, .9, .45); ibox(x + .05, y + .08, z, .1, .3, .14, '#9a6b3e'); ibox(x + .72, y + .08, z, .1, .3, .14, '#9a6b3e'); ibox(x, y + .05, z + .14, .85, .34, .32, '#8e9bad', '#a9b5c4'); ibox(x + .32, y + .1, z + .46, .2, .22, .08, '#6f7b8c'); }
+  else if (k === 'A') pal(x, y, z, (a, b, c) => { for (let i = 0; i < 4; i++) ibox(a + .08, b + .08 + i * .13, c, .64, .08, .08, '#cfd6e0', '#f2f5f9'); for (let i = 0; i < 3; i++) ibox(a + .12, b + .14 + i * .14, c + .08, .56, .07, .07, '#dfe5ee', '#ffffff'); });
+  else if (k === 'S') pal(x, y, z, (a, b, c) => { ibox(a + .08, b + .1, c, .62, .13, .12, '#7d8a63'); ibox(a + .08, b + .1, c, .13, .45, .12, '#7d8a63'); ibox(a + .35, b + .36, c, .4, .12, .1, '#6c7854'); });
+  else { ishadow(x, y, .62, .46); ibox(x, y, z, .62, .46, .27, '#2f6fd1', '#4a86e0'); ibox(x + .04, y + .04, z + .27, .54, .38, .03, '#1f55a8'); }
+  if (tag) ibox(x, y, z, .62, .05, .1, tag);
+  if (icam.z > .85) { const [bx, by] = IP(x + .3, y + .3, z + .75), r = IK * .15; ctx.fillStyle = 'rgba(6,18,42,.85)'; ctx.beginPath(); ctx.arc(bx, by, r, 0, 7); ctx.fill(); ctx.fillStyle = LOTSC[k] || '#fff'; ctx.font = `900 ${IK * .19}px system-ui`; ctx.textAlign = 'center'; ctx.fillText(k + (n > 1 ? '+' : ''), bx, by + IK * .065); ctx.textAlign = 'left'; }
+}
+function ikitting(m, w, d) {   // zone de kitting devant le remontage : 6 emplacements (5 lots + kit de composants)
+  const ks = Object.entries(S.kits || {}).filter(([, k]) => k.mid === m.id).map(([wo, k]) => ({wo: +wo, k})).sort((a, b) => b.k.got.length - a.k.got.length), cur = ks[0];
+  const slots = ['T', 'C', 'A', 'S', 'P', 'K'], got = cur ? cur.k.got.map(J).filter(Boolean) : [];
+  slots.forEach((sk, i) => { const x = m.x + (i % 3) * 1.02, y = m.y + d + .25 + Math.floor(i / 3) * .92, has = sk === 'K' ? !!cur : got.some(p => p.lot === sk);
+    ctx.setLineDash([4, 3]); poly([IP(x, y, .01), IP(x + .95, y, .01), IP(x + .95, y + .85, .01), IP(x, y + .85, .01)], has ? 'rgba(31,98,181,.10)' : 'rgba(31,98,181,.04)', has ? '#1f62b5' : 'rgba(31,98,181,.45)'); ctx.setLineDash([]);
+    if (!has) { const [lx, ly] = IP(x + .48, y + .45, .01); ctx.fillStyle = 'rgba(31,98,181,.55)'; ctx.font = `800 ${IK * .2}px system-ui`; ctx.textAlign = 'center'; ctx.fillText(sk, lx, ly + IK * .07); ctx.textAlign = 'left'; return; }
+    if (sk === 'K') { const miss = kitMissing(cur.k.base).length; ishadow(x + .15, y + .15, .62, .45); ibox(x + .15, y + .15, 0, .62, .45, .24, '#f3b23f', '#f7c766');
+      if (miss) { const [px, py] = IP(x + .46, y + .38, .85); ctx.fillStyle = '#d64545'; ctx.beginPath(); ctx.arc(px, py, IK * .15, 0, 7); ctx.fill(); ctx.fillStyle = '#fff'; ctx.font = `900 ${IK * .2}px system-ui`; ctx.textAlign = 'center'; ctx.fillText('!', px, py + IK * .07); ctx.textAlign = 'left'; } return; }
+    const p = got.find(q => q.lot === sk); ilot(sk, x + .07, y + .12, 0, ucol(p)); });
+  if (cur) ilabel(m.x + 1.5, m.y + d + 1.2, 1.25, `${jcode(cur.k.base)} · kit ${cur.k.got.length}/${LOTS.length}${ks.length > 1 ? ` · +${ks.length - 1} en cours` : ''}`, '#0b2a5c', '#c9d1dc');
+}
 function ipart(x, y, z, tag) {   // pièce détachée (mode Réaliste) : tige ou caisson sur berceau
   ibox(x, y, z, .9, .5, .12, '#b08050'); ibox(x + .15, y + .1, z + .12, .6, .3, .3, '#dfe5ee'); if (tag) ibox(x, y, z, .9, .08, .14, tag);
 }
-function icart(cx, cy, dir, tag) {   // petit chariot à pièces poussé par un opérateur
+function icart(cx, cy, dir, tag, lot, n) {   // petit chariot à lots poussé par un opérateur
   const ax = Math.abs(Math.cos(dir)) >= Math.abs(Math.sin(dir));
   const x = cx - (ax ? .55 : .35), y = cy - (ax ? .35 : .55), w = ax ? 1.1 : .7, d = ax ? .7 : 1.1;
   ishadow(x, y, w, d); ibox(x, y, .25, w, d, .08, PAL.sb);
   for (const [px, py] of [[x + .05, y + .05], [x + w - .12, y + .05], [x + .05, y + d - .12], [x + w - .12, y + d - .12]]) ibox(px, py, 0, .07, .07, .25, '#2b2f38');
-  if (tag) ipart(x + (w - .9) / 2, y + (d - .5) / 2, .33, tag);
+  if (tag) { if (lot) ilot(lot, x + (w - .8) / 2, y + (d - .55) / 2, .33, tag, n); else ipart(x + (w - .9) / 2, y + (d - .5) / 2, .33, tag); }
   const back = ax ? [cx - Math.sign(Math.cos(dir) || 1) * .9, cy] : [cx, cy - Math.sign(Math.sin(dir) || 1) * .9];
   iperson(back[0], back[1], PAL.sb);
 }
@@ -1067,6 +1174,7 @@ function imezz(x, y, w, d) {   // mezzanine de bureaux vitrée, escalier, postes
   idesk(x + .5, y + .5, h + .22); idesk(x + 2.6, y + .5, h + .22); idesk(x + .5, y + 2, h + .22);
   inpc('christophe', x + 1.3, y + 1.6, h + .22); inpc('vincent', x + 3.4, y + 1.7, h + .22);
   ibox(x + w - 1.1, y + d - 1.1, h + .22, .5, .5, .5, '#5d6b82'); iplant(x + w - .8, y + d - .8, h + .72);
+  if (parrotOn()) iparrot(x + w - .95, y + d - .95, h + .72);
   poly([IP(x + w, y, h + .22), IP(x + w, y + d, h + .22), IP(x + w, y + d, h + 2), IP(x + w, y, h + 2)], 'rgba(190,210,240,.28)', '#7b8798');
   poly([IP(x, y + d, h + .22), IP(x + w, y + d, h + .22), IP(x + w, y + d, h + 2), IP(x, y + d, h + 2)], 'rgba(190,210,240,.25)', '#7b8798');
   for (let i = 1; i < 4; i++) iline(IP(x + w * i / 4, y + d, h + .22), IP(x + w * i / 4, y + d, h + 2), '#7b8798', 1);
@@ -1179,9 +1287,10 @@ function inpc(who, x, y, z = 0) {
 }
 function npcSpots() {   // emplacements : bureau, près des postes, allée
   const sp = [], m = t => S.machines.find(x => x.t === t);
-  const u = m('usi'); if (u) { const [w, d] = dims(u); sp.push(['vurpi', u.x - .7, u.y + d * .5]); }
+  const u = m('usi'); let home = null; if (u) { const [w, d] = dims(u); home = [u.x - .7, u.y + d * .5]; }
+  const vp = vurpiPos(home); if (vp) sp.push(['vurpi', ...vp]);
   const c = m('cnd'); if (c) { const [w, d] = dims(c); sp.push(['pascal', c.x + w + .5, c.y + .3]); }
-  sp.push(['arnaud', 3.4, EXP.y + 5.6]); sp.push(['andreas', 2.55, EXP.y + 3.75]);
+  sp.push(['arnaud', 3.4, EXP.y + 5.6]); if (!S.retired && !outro) sp.push(['andreas', ...A_DESK]);
   const tk = npcTalk.oliv; if (!(tk && tk.until > performance.now() && tk.x != null)) { const t = performance.now() / 9000; npcTalk.oliv = Object.assign(tk || {c: 0, i: -1}, {x: 7 + (Math.sin(t) + 1) / 2 * 22}); }
   sp.push(['oliv', npcTalk.oliv.x, 12.55]);   // toujours à fond dans l'allée (il s'arrête quand on lui parle)
   return sp;
@@ -1191,14 +1300,194 @@ function npcHit(ix, iy) {
   return null;
 }
 function npcTap(w) {
+  if (w === 'postit') { const t = npcTalk.postit || {c: 0, i: -1}; t.i = (t.i + 1) % POSTIT.length; t.msg = POSTIT[t.i]; t.until = performance.now() + 4200; npcTalk.postit = t; snd('click'); return; }
+  if (w === 'parrot') return parrotTap();
   const n = NPC[w], t = npcTalk[w] || {c: 0, i: -1}, now = performance.now();
   if (now - (t.at || 0) > 5000) t.c = 0; t.c++; t.at = now;
+  if (w === 'vurpi' && t.c === 7 && !/github\.io$/.test(location.hostname)) { t.c = 0; npcTalk[w] = t; vurpiLab = !vurpiLab; toast(vurpiLab ? '🧪 Labo : easter egg Vurpi actif (maintiens-le pour le déplacer)' : '🧪 Labo : easter egg Vurpi coupé', 'good'); return; }
+  if (w === 'andreas' && t.c === 7 && !S.retired && !/github\.io$/.test(location.hostname)) { t.c = 0; npcTalk[w] = t; S.retirePending = true; setSpeed(1); return; }   // Labo : raccourci de test du pot de départ
   let msg;
   if (t.c === 1) msg = `${n.name || w[0].toUpperCase() + w.slice(1)} · ${n.role}`;
   else if (t.c === 2) msg = '…oui ?';
-  else { t.i = (t.i + 1 + Math.floor(Math.random() * (n.lines.length - 1))) % n.lines.length; msg = n.lines[t.i];
+  else { const ls = w === 'vurpi' ? n.lines.concat(S.mode === 'realiste' || vurpiLab ? VDM : VURPI_ARC) : n.lines; t.i = (t.i + 1 + Math.floor(Math.random() * (ls.length - 1))) % ls.length; msg = ls[t.i];
     if (!S.eggs[w]) { S.eggs[w] = 1; const nb = Object.keys(S.eggs).length; setTimeout(() => toast(`🥚 Easter egg trouvé : ${n.name || w[0].toUpperCase() + w.slice(1)} (${nb}/${Object.keys(NPC).length})`, 'good'), 400); } }
   t.msg = msg; t.until = now + 3800; npcTalk[w] = t; snd('click');
+}
+function icar(c) {   // voiture de course années 20, noire, orientée selon +y (avant vers y croissant)
+  if (c.alpha != null) ctx.globalAlpha = c.alpha;
+  const cx = c.x, cy0 = c.y - 1.65, L = 3.3;            // c.y = centre de la voiture
+  const S_ = [[0, .05, .4, .5], [.5, .38, .3, .71], [1.0, .52, .28, .79], [1.75, .5, .28, .82], [2.4, .44, .28, .79], [3.0, .36, .3, .73], [3.3, .3, .32, .69]];   // u, demi-largeur, bas, haut
+  const P = (s, side, top) => IP(cx + side * s[1], cy0 + s[0], top ? s[3] : s[2]);
+  const ru = .85, fu = 3.05, wx = .64, r = .34, tt = .15;
+  // ombre
+  ctx.globalAlpha = .22; poly([IP(cx - .85, cy0 + .1), IP(cx + .95, cy0 + .1), IP(cx + .95, cy0 + L + .15), IP(cx - .85, cy0 + L + .15)], '#1b2640'); ctx.globalAlpha = 1;
+  const wheel = (x, u) => { wheelX(x, cy0 + u, r, r, tt, '#15171b', '#c9ced6');
+    const [hx, hy] = IP(x + tt + .01, cy0 + u, r); ctx.strokeStyle = '#4a515c'; ctx.lineWidth = .9;
+    for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2, [px, py] = IP(x + tt + .01, cy0 + u + Math.cos(a) * r * .5, r + Math.sin(a) * r * .5); ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(px, py); ctx.stroke(); } };
+  // roues côté gauche (au fond)
+  wheel(cx - wx - tt, ru); wheel(cx - wx - tt, fu);
+  // essieu avant poli
+  ibox(cx - wx, cy0 + fu - .04, r - .03, 2 * wx, .08, .06, '#c9ced6');
+  // carrosserie : flancs droits, dessus, face avant
+  for (let i = 0; i < S_.length - 1; i++) { const a = S_[i], b = S_[i + 1];
+    poly([P(a, 1, 0), P(b, 1, 0), P(b, 1, 1), P(a, 1, 1)], i < 2 ? '#1b1d22' : '#17191d'); }
+  for (let i = 0; i < S_.length - 1; i++) { const a = S_[i], b = S_[i + 1];
+    poly([P(a, -1, 1), P(a, 1, 1), P(b, 1, 1), P(b, -1, 1)], '#2b2f36'); }
+  // reflet longitudinal
+  ctx.beginPath(); S_.forEach((s, i) => { const [x, y] = IP(cx + s[1] * .45, cy0 + s[0], s[3] + .005); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.strokeStyle = 'rgba(190,205,225,.55)'; ctx.lineWidth = 1.4; ctx.stroke();
+  // habitacle ouvert : creux, sièges cuir
+  const cu0 = 1.08, cu1 = 1.72, cw = .42, cz = .8;
+  poly([IP(cx - cw, cy0 + cu0, cz), IP(cx + cw, cy0 + cu0, cz), IP(cx + cw, cy0 + cu1, cz + .02), IP(cx - cw, cy0 + cu1, cz + .02)], '#0b0c0e');
+  ibox(cx - .36, cy0 + cu0 + .02, .62, .32, .2, .26, '#7a4428'); ibox(cx + .04, cy0 + cu0 + .02, .62, .32, .2, .26, '#7a4428');
+  // pare-brise : deux petits écrans
+  for (const ox of [-.3, .08]) poly([IP(cx + ox, cy0 + 1.78, .82), IP(cx + ox + .24, cy0 + 1.78, .82), IP(cx + ox + .24, cy0 + 1.78, 1.0), IP(cx + ox, cy0 + 1.78, 1.0)], 'rgba(200,225,245,.55)', 'rgba(230,240,250,.9)');
+  // volant (conduite à droite)
+  { const [vx, vy] = IP(cx + .22, cy0 + 1.6, .95); ctx.strokeStyle = '#6b4a2a'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.ellipse(vx, vy, IK * .13, IK * .09, 0, 0, 7); ctx.stroke(); }
+  if (c.driver) c.driver(cx + .22, cy0 + 1.35);
+  // sangle de capot en cuir
+  { const s = [2.45, .44]; ctx.strokeStyle = '#8a5530'; ctx.lineWidth = 2; ctx.beginPath(); const a = IP(cx - s[1], cy0 + s[0], .79), b = IP(cx + s[1], cy0 + s[0], .79), d = IP(cx + s[1], cy0 + s[0], .42); ctx.moveTo(...a); ctx.lineTo(...b); ctx.lineTo(...d); ctx.stroke(); }
+  // persiennes de capot
+  for (let k = 0; k < 6; k++) { const u = 2.0 + k * .14; iline(IP(cx + .47 - k * .012, cy0 + u, .5), IP(cx + .47 - k * .012, cy0 + u + .07, .68), '#08090b', 1.2); }
+  // échappement côté droit
+  { const a = IP(cx + .56, cy0 + 2.5, .4), b = IP(cx + .6, cy0 + .4, .36); ctx.strokeStyle = '#a9b0ba'; ctx.lineWidth = IK * .07; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke(); ctx.lineCap = 'butt'; }
+  // rond de course sur la poupe : « 45 »
+  { const [nx, ny] = IP(cx + .36, cy0 + .55, .52); ctx.fillStyle = '#f5f7fa'; ctx.beginPath(); ctx.ellipse(nx, ny, IK * .13, IK * .15, -.5, 0, 7); ctx.fill();
+    ctx.fillStyle = '#111'; ctx.font = `900 ${IK * .16}px system-ui`; ctx.textAlign = 'center'; ctx.fillText('45', nx, ny + IK * .055); ctx.textAlign = 'left'; }
+  // face avant : calandre en fer à cheval
+  { const s = S_[S_.length - 1], y = cy0 + s[0], w = s[1], zb = s[2], zt = s[3];
+    poly([IP(cx - w, y, zb), IP(cx + w, y, zb), IP(cx + w, y, zt), IP(cx - w, y, zt)], '#101114');
+    const hs = [], hm = [], N = 14; for (let i = 0; i <= N; i++) { const a = Math.PI * (1 + i / N); hs.push(IP(cx + Math.cos(a) * w * .78, y + .005, (zb + zt) / 2 + .04 - Math.sin(a) * (zt - zb) * .44)); hm.push(IP(cx + Math.cos(a) * w * .62, y + .006, (zb + zt) / 2 + .04 - Math.sin(a) * (zt - zb) * .32)); }
+    hs.push(IP(cx + w * .55, y + .005, zb + .03), IP(cx - w * .55, y + .005, zb + .03)); hm.push(IP(cx + w * .42, y + .006, zb + .06), IP(cx - w * .42, y + .006, zb + .06));
+    poly(hs, '#d6dbe2'); poly(hm, '#2a2e35');
+    for (let k = 1; k < 6; k++) iline(IP(cx - w * .5 + k * w * .17, y + .007, zb + .07), IP(cx - w * .5 + k * w * .17, y + .007, zt - .08), '#555c66', .8); }
+  // roues côté droit (devant)
+  wheel(cx + wx, ru); wheel(cx + wx, fu);
+  if (c.dust) for (let i = 0; i < 6; i++) { const [px, py] = IP(cx - .3 + i * .15, cy0 - .3 - i * .25, .1 + i * .05); ctx.fillStyle = `rgba(210,214,220,${.5 - i * .07})`; ctx.beginPath(); ctx.arc(px, py, IK * (.12 + i * .05), 0, 7); ctx.fill(); }
+  ctx.globalAlpha = 1;
+}
+function iseated(who, x, y, wave) {   // conducteur assis : buste, tête, écharpe au vent
+  const n = NPC[who], [sx, sy] = IP(x, y, .62), k = IK / 16;
+  ctx.fillStyle = n.vest; rr(sx - 4 * k, sy - 9 * k, 8 * k, 9 * k, 2 * k); ctx.fill();
+  ctx.fillStyle = '#c0392b'; ctx.beginPath(); ctx.moveTo(sx - 3 * k, sy - 9 * k); ctx.quadraticCurveTo(sx + 6 * k, sy - 13 * k, sx + 14 * k, sy - 16 * k); ctx.lineTo(sx + 13 * k, sy - 12 * k); ctx.quadraticCurveTo(sx + 5 * k, sy - 9 * k, sx + 3 * k, sy - 7 * k); ctx.fill();
+  ctx.fillStyle = '#ecbf9c'; ctx.beginPath(); ctx.arc(sx, sy - 12 * k, 3 * k, 0, 7); ctx.fill();
+  ctx.fillStyle = n.hair; ctx.beginPath(); ctx.arc(sx, sy - 12.8 * k, 3.1 * k, Math.PI, 0); ctx.fill();
+  ctx.fillStyle = '#3a2a1a'; ctx.fillRect(sx - 3 * k, sy - 13 * k, 6 * k, 1.4 * k);   // lunettes de pilote
+  if (wave) { ctx.strokeStyle = n.vest; ctx.lineWidth = 2.2 * k; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(sx - 3 * k, sy - 7 * k); ctx.lineTo(sx - 7 * k, sy - 17 * k); ctx.stroke(); ctx.fillStyle = '#ecbf9c'; ctx.beginPath(); ctx.arc(sx - 7.3 * k, sy - 17.8 * k, 1.6 * k, 0, 7); ctx.fill(); ctx.lineCap = 'butt'; }
+}
+
+// ---------- pot de départ : la voiture vient chercher Andréas (séquence ≈ 8,5 s, non sauvegardée) ----------
+let outro = null; const OUT_X = 4.6, OUT_STOP = 33.6, A_DESK = [2.55, EXP.y + 3.75];
+function outroStart(done) { outro = {t0: performance.now(), done, cam: {x: icam.x, y: icam.y, z: icam.z}, said: false}; followId = null; camTween = null; document.body.classList.add('cine'); }
+function outroEnd() { if (!outro) return; const o = outro; outro = null; delete npcTalk.andreas; document.body.classList.remove('cine'); tweenCam(o.cam, 700); o.done && o.done(); }
+function outroState() {
+  const t = (performance.now() - outro.t0) / 1000, ease = u => 1 - (1 - u) * (1 - u), lerp = (a, b, u) => a + (b - a) * u, cl = u => Math.max(0, Math.min(1, u));
+  const seat = [OUT_X + .22, OUT_STOP - 1.65 + 1.35];
+  if (t < 3.4) return {car: {x: OUT_X, y: lerp(-3, OUT_STOP, ease(t / 3.4)), dust: t < 3}, a: [...A_DESK, 0]};
+  if (t < 4.2) { const u = cl((t - 3.4) / .8); if (!outro.said) { outro.said = true; npcTalk.andreas = {c: 0, i: -1, msg: 'Mes tomates m’attendent !', until: performance.now() + 2600}; }
+    return {car: {x: OUT_X, y: OUT_STOP}, a: [lerp(A_DESK[0], 3.65, u), lerp(A_DESK[1], 34, u), 0]}; }
+  if (t < 5) { const u = cl((t - 4.2) / .8); return {car: {x: OUT_X, y: OUT_STOP}, a: [lerp(3.65, seat[0], u), lerp(34, seat[1], u), .62 * u + 1.3 * 4 * u * (1 - u)], arms: true}; }
+  if (t < 5.6) return {car: {x: OUT_X, y: OUT_STOP, seat: true, wave: true}};
+  if (t < 8.6) { const u = (t - 5.6) / 3, y = OUT_STOP + 11 * u * u; return {car: {x: OUT_X, y, seat: true, wave: true, dust: true, alpha: cl((39.4 - y) / 1.8)}}; }
+  outroEnd(); return null;
+}
+function outroCam(st) {   // la caméra accompagne la voiture, puis la laisse filer
+  const c = st.car, y = Math.min(c.y, 37.5), z = 1.7, [ix, iy] = IP(c.x, y);
+  const tx = ix - innerWidth / z / 2, ty = iy - innerHeight / z * .5;
+  icam.z += (z - icam.z) * .08; icam.x += (tx - icam.x) * .1; icam.y += (ty - icam.y) * .1;
+}
+function drawOutro(add) {
+  const st = outroState(); if (!st) return; outroCam(st);
+  const c = Object.assign({}, st.car); if (c.seat) c.driver = (x, y) => iseated('andreas', x, y, c.wave);
+  add(c.x + c.y + 1.2, () => icar(c));
+  if (st.a) { const [ax, ay, az] = st.a; add(ax + ay + .2 + (az > .3 ? 6 : 0), () => { if (az > .05) { const [gx, gy] = IP(ax, ay, 0); ctx.fillStyle = 'rgba(27,38,64,.18)'; ctx.beginPath(); ctx.ellipse(gx, gy, IK * .3, IK * .14, 0, 0, 7); ctx.fill(); }
+    inpc('andreas', ax, ay, az);
+    if (st.arms) { const [sx, sy] = IP(ax, ay, az), k = IK / 16; ctx.strokeStyle = NPC.andreas.vest; ctx.lineWidth = 2.2 * k; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(sx - 3.5 * k, sy - 13 * k); ctx.lineTo(sx - 7 * k, sy - 22 * k); ctx.moveTo(sx + 3.5 * k, sy - 13 * k); ctx.lineTo(sx + 7 * k, sy - 22 * k); ctx.stroke(); ctx.lineCap = 'butt'; } }); }
+}
+const POSTIT = ['« Quarante-cinq. Ce n’est qu’un chiffre. Mais quel chiffre. » — A.', '« Un atelier serein, c’est un atelier où rien n’attend. » — A.', '« Les tomates poussent bien. Et toi, tes trains ? » — A.', '« Ne décolle pas ce post-it. Il porte bonheur. » — A.'];
+
+// ---------- easter egg Vurpi (mode réaliste) : on le déplace, Arnaud le chambre, le perroquet raconte ses vurpillades ----------
+const VURPI_ARC = ['En arcade, il ne m’arrive jamais rien… ça manque de vurpillades.', 'Le mode réaliste ? Je le sens mal. Il va forcément m’arriver un truc.'];
+const VDM = ['Aujourd’hui, on m’a déplacé comme une palette. Personne ne m’a demandé mon avis. VDM', 'Aujourd’hui, j’ai tenu la porte cinq minutes à quelqu’un. Il allait dans l’autre sens. VDM', 'Aujourd’hui, j’ai salué quelqu’un qui saluait la personne derrière moi. VDM', 'Aujourd’hui, j’ai enfin osé lui parler. C’était le distributeur de café. VDM', 'Aujourd’hui, j’ai fini un outillage au centième. Du mauvais côté. VDM', 'Aujourd’hui, ma mère m’a appelé devant tout l’atelier pour savoir si j’avais mis mon pull. VDM', 'Aujourd’hui, j’ai pris l’escalier de la mezzanine. L’escalier a gagné. VDM'];
+const ARNAUD_VP = ['Alors Vurpi, toujours célibataire ? Même ta mère commence à désespérer.', 'Tu dors encore chez maman ? Elle te fait toujours tes tartines ?', 'Un jour, ton perroquet racontera toutes tes vurpillades. Et ce jour-là, on rira.', 'Même le perroquet a plus de vie sociale que toi.'];
+const PARROT = ['Un jour, Vurpi est resté coincé 20 minutes derrière une porte… non verrouillée.', 'Vurpi a passé 30 minutes enfermé dans un sas, entre deux portes sectionnelles. Sauvé par un cariste.', 'Le jour de son entretien, Vurpi a descendu l’escalier de la mezzanine… sur les fesses. « Au moins, j’ai fait une bonne entrée ! »', 'Vurpi est déjà marié… à sa maman.', 'Le clavier de Vurpi fait « splash splash » : il y renverse son café tous les matins.', 'Vurpi a perdu son short dans un ravin. Le short n’a jamais été retrouvé.', 'Vurpi a testé une clôture électrique. À la main. Deux fois.', 'Une chèvre a appris à dire « arrêêête »… à force d’écouter Vurpi raconter ses vurpillades.', 'Vurpi détient le record de l’atelier : trois portes ouvertes dans le mauvais sens en une matinée.', 'La légende dit que Vurpi a déjà perdu une clé de 12… dans sa propre main.'];
+const VP = {mode: null, x: 0, y: 0, until: 0, s: 0, lt: 0}; let vdrag = null, vurpiLab = false, parrot = null;
+const MEZZ_FOOT = [28.15, 6.6], ARN = () => [3.4, EXP.y + 5.6];
+function vurpiCanDrag() { return !build.on && !outro && (S.mode === 'realiste' || vurpiLab); }
+function vsay(w, msg, ms = 4200) { const t = npcTalk[w] || {c: 0, i: -1}; t.msg = msg; t.until = performance.now() + ms; npcTalk[w] = t; }
+function vurpiFollow() { const [ix, iy0] = s2i(vdrag.x, vdrag.y), iy = iy0 + 12, x = (ix / IC + iy / IS) / 2, y = (iy / IS - ix / IC) / 2; VP.x = Math.max(.3, Math.min(MAP_W - .3, x)); VP.y = Math.max(.3, Math.min(MAP_H - .3, y)); }
+function vurpiDrop() { VP.mode = 'stay'; VP.until = performance.now() + 15000; VP.teased = false; vsay('vurpi', VDM[Math.floor(Math.random() * VDM.length)], 4800); snd('click'); }
+function vurpiPos(home) {
+  const now = performance.now(), dt = Math.min(.1, (now - (VP.lt || now)) / 1000); VP.lt = now;
+  if (VP.mode === 'drag') return [VP.x, VP.y];
+  if (VP.mode === 'stay') {
+    const [ax, ay] = ARN();
+    if (!VP.teased && Math.hypot(VP.x - ax, VP.y - ay) < 2.8) { VP.teased = true; vsay('arnaud', ARNAUD_VP[Math.floor(Math.random() * ARNAUD_VP.length)], 5200);
+      parrot = {until: VP.until, used: false}; setTimeout(() => vsay('parrot', 'Croâ ! Vurpi Story !', 2600), 900); setTimeout(() => { if (parrot) vsay('christophe', 'Est-ce que ça se mange, un perroquet ?', 4000); }, 2600); }
+    if (now < VP.until) return [VP.x, VP.y];
+    VP.mode = 'back'; VP.from = [VP.x, VP.y]; VP.t0 = now; parrot = null;
+  }
+  if (!home) return null;
+  if (VP.mode === 'back') { const d = Math.hypot(home[0] - VP.from[0], home[1] - VP.from[1]), u = Math.min(1, (now - VP.t0) / 1000 * 2.4 / Math.max(d, .01));
+    if (u < 1) return [VP.from[0] + (home[0] - VP.from[0]) * u, VP.from[1] + (home[1] - VP.from[1]) * u]; VP.mode = 'roam'; VP.s = 0; }
+  if (VP.mode === 'roam') {   // il rôde entre l'usinage et le bureau des méthodes, par l'allée
+    const P = [home, [home[0], 12.55], [MEZZ_FOOT[0], 12.55], MEZZ_FOOT], seg = P.slice(1).map((q, i) => Math.hypot(q[0] - P[i][0], q[1] - P[i][1])), L = seg.reduce((a, b) => a + b, 0);
+    const tk = npcTalk.vurpi; if (!(tk && tk.until > now)) VP.s += dt * 1.3;
+    let s = VP.s % (2 * L); if (s > L) s = 2 * L - s;
+    for (let i = 0; i < seg.length; i++) { if (s <= seg[i]) { const u = s / seg[i]; return [P[i][0] + (P[i + 1][0] - P[i][0]) * u, P[i][1] + (P[i + 1][1] - P[i][1]) * u]; } s -= seg[i]; }
+  }
+  return home;
+}
+function vurpiFrame() {   // activation du glisser après un appui maintenu, et défilement aux bords
+  if (!vdrag) return; const now = performance.now();
+  if (!vdrag.on && now - vdrag.t0 > 280 && ptrs.size === 1) { vdrag.on = true; VP.mode = 'drag'; vurpiFollow(); vsay('vurpi', 'Hé ! Où tu m’emmènes ?', 1800); try { navigator.vibrate && navigator.vibrate(15); } catch (e) {} }
+  if (vdrag.on) { const m = 46, dx = vdrag.x < m ? -1 : (vdrag.x > innerWidth - m ? 1 : 0), dy = vdrag.y < 150 ? -1 : (vdrag.y > innerHeight - 150 ? 1 : 0);
+    if (dx || dy) { icam.x += dx * 9 / icam.z; icam.y += dy * 9 / icam.z; clampCam(); vurpiFollow(); } }
+}
+function parrotOn() { return parrot && performance.now() < parrot.until; }
+function iparrot(x, y, z) {   // petit ara rouge, à l'échelle d'un vrai perroquet
+  const [sx, sy] = IP(x, y, z), k = IK / 16; npcPos.parrot = [x, y, z];
+  ctx.strokeStyle = '#6b4a2a'; ctx.lineWidth = 1.2 * k; ctx.beginPath(); ctx.moveTo(sx - 3 * k, sy); ctx.lineTo(sx + 3 * k, sy - .6 * k); ctx.stroke();   // perchoir
+  ctx.fillStyle = '#1f5fbf'; ctx.beginPath(); ctx.moveTo(sx - .6 * k, sy - 1.5 * k); ctx.lineTo(sx + .4 * k, sy - 1.5 * k); ctx.lineTo(sx + 1.4 * k, sy + 3.6 * k); ctx.lineTo(sx + .6 * k, sy + 3.8 * k); ctx.fill();   // queue
+  ctx.fillStyle = '#d7262e'; ctx.beginPath(); ctx.ellipse(sx, sy - 3 * k, 1.5 * k, 2.3 * k, -.2, 0, 7); ctx.fill();   // corps
+  ctx.fillStyle = '#f2c230'; ctx.beginPath(); ctx.ellipse(sx + .7 * k, sy - 2.6 * k, .6 * k, 1.4 * k, -.3, 0, 7); ctx.fill(); ctx.fillStyle = '#1f5fbf'; ctx.beginPath(); ctx.ellipse(sx + .8 * k, sy - 1.6 * k, .5 * k, .9 * k, -.3, 0, 7); ctx.fill();   // aile
+  ctx.fillStyle = '#d7262e'; ctx.beginPath(); ctx.arc(sx - .3 * k, sy - 5.6 * k, 1.2 * k, 0, 7); ctx.fill();   // tête
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(sx - .7 * k, sy - 5.8 * k, .45 * k, 0, 7); ctx.fill(); ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(sx - .75 * k, sy - 5.8 * k, .2 * k, 0, 7); ctx.fill();
+  ctx.fillStyle = '#e9e0cf'; ctx.beginPath(); ctx.moveTo(sx - 1.3 * k, sy - 5.9 * k); ctx.lineTo(sx - 2.3 * k, sy - 5.3 * k); ctx.lineTo(sx - 1.2 * k, sy - 4.9 * k); ctx.fill();   // bec
+}
+function parrotUnlocked() { return vurpiLab ? PARROT.length : Math.min(PARROT.length, Math.floor(S.day / 1000)); }
+function parrotTap() {
+  if (!parrotOn()) return;
+  if (parrot.used) { vsay('parrot', 'Croâ ! Une seule histoire par visite !', 2200); snd('click'); return; }
+  parrot.used = true; S.vp = S.vp || {seen: []}; const n = parrotUnlocked();
+  let i = -1; for (let k = 0; k < n; k++) if (!S.vp.seen.includes(k)) { i = k; break; }
+  if (i < 0 && n) i = Math.floor(Math.random() * n); if (i >= 0 && !S.vp.seen.includes(i)) S.vp.seen.push(i);
+  snd('cash'); openParrot(i, n);
+}
+function drawChapTrip(tp) {   // chapitre « allées » : le trajet trop long, en rouge sur la carte
+  const pts = tp.pts.map(([x, y]) => IP(x / T, y / T, .06)), ph = performance.now() / 60;
+  ctx.strokeStyle = '#ff4d4d'; ctx.lineWidth = 3.2; ctx.setLineDash([9, 7]); ctx.lineDashOffset = -ph; ctx.lineJoin = 'round'; ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke(); ctx.setLineDash([]); ctx.lineDashOffset = 0;
+  for (const p of [pts[0], pts[pts.length - 1]]) { ctx.fillStyle = '#ff4d4d'; ctx.beginPath(); ctx.arc(p[0], p[1], 5, 0, 7); ctx.fill(); }
+  const m = tp.pts[Math.floor(tp.pts.length / 2)]; ilabel(m[0] / T, m[1] / T, .9, `${tp.d} cases à chaque passage`, '#d64545', '#d64545');
+}
+let tdUser = 0, tdHold = 0;
+function tutoDirector() {   // tutoriel : la caméra suit le train (camion, chariot, poste) ; ×1 quand ça bouge, ×8 pendant les attentes
+  if (S.tuto.done || build.on || outro || !S.speed || camTween) return;
+  const tj = S.jobs.find(j => j.tutoJob && j.state !== 'gone' && j.state !== 'kit'); if (!tj) return;
+  const l = S.lifts.find(x => x.job === tj.id || (x.with || []).includes(tj.id)), m = S.machines.find(x => x.job === tj.id || x.q.includes(tj.id));
+  let tx = tj.px / T, ty = tj.py / T, z = 1.45, moving = false;
+  if (tj.state === 'arrive') { const t = 1 - (tj.waitUntil - S.day) / ARR_D; tx = -1.2; ty = REC.y + 2.5 - (t < .45 ? Math.pow(1 - t / .45, 2) * 8 : 0); moving = t > 0; z = 1.3; }
+  else if (l) { tx = l.x / T; ty = l.y / T; moving = true; z = 1.6; }
+  else if (tj.state === 'crane') moving = true;
+  else if (m) { const [w, d] = dims(m); tx = m.x + w / 2; ty = m.y + d / 2; z = 1.35; }
+  if (performance.now() - tdUser > 6000 && $('sheet').classList.contains('hidden')) {
+    const [ix, iy] = IP(tx, ty), cx = ix - innerWidth / z / 2, cy = iy - innerHeight / z * .36;   // sujet dans le tiers haut, au-dessus de la bulle
+    icam.z += (z - icam.z) * .04; icam.x += (cx - icam.x) * .06; icam.y += (cy - icam.y) * .06;
+  }
+  if (S.tuto.step >= 3 && performance.now() > tdHold) { const want = moving ? .125 : 1; if (S.speed !== want) setSpeed(want); }
+}
+function recLaunch() {   // trains à la réception qui attendent leur lancement (dossier) avant le démontage
+  const w = S.jobs.filter(j => j.kind === 'train' && j.ops[0] === 'dem' && j.state === 'wait' && j.waitKind === 'adm');
+  return {n: w.length, next: w.length ? Math.min(...w.map(j => j.waitUntil - S.day)) : 0};
 }
 function drawNpcBubbles() {
   const now = performance.now();
@@ -1311,7 +1600,7 @@ function ibadge(x, y, z, t, c) {
 }
 
 // ---------- animations (camions, tampon Form 1) ----------
-const ANIMS = [];
+const ANIMS = [], ARR_D = .6, truckDock = {};
 function anim(k, col, text) { if (!QUIET) ANIMS.push({k, col, text, t0: performance.now()}); }
 function drawAnimsIso() {
   const now = performance.now();
@@ -1432,7 +1721,7 @@ function drawFloorTex(W_, H_) {
 
 // ---------- scène 3/4 ----------
 function drawIso() {
-  stepTween(); for (const k in npcPos) delete npcPos[k];
+  stepTween(); for (const k in npcPos) delete npcPos[k]; vurpiFrame();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#e3e9e2'; ctx.fillRect(0, 0, innerWidth, innerHeight);
   const z = icam.z * dpr; ctx.setTransform(z, 0, 0, z, -icam.x * z, -icam.y * z);
   const W_ = MAP_W, H_ = MAP_H, now = performance.now(), pulse = .55 + .45 * Math.sin(now / 250);
@@ -1483,27 +1772,39 @@ function drawIso() {
     if (m.t === 'ess') { add(m.x + m.y - .6, () => { ifence(m.x - .3, m.y - .3, m.x + w + .3, m.y - .3); ifence(m.x - .3, m.y - .3, m.x - .3, m.y + d + .3); });
       add(m.x + m.y + w + d + .8, () => { ifence(m.x + w + .3, m.y - .3, m.x + w + .3, m.y + d + .3); ifence(m.x - .3, m.y + d + .3, m.x + .6, m.y + d + .3); ifence(m.x + w - .6, m.y + d + .3, m.x + w + .3, m.y + d + .3); }); }
     if (m.x + w + .5 < W_) add(m.x + w + m.y + d + .1, () => iperson(m.x + w + .35, m.y + d - .45, VEST[m.t]));
-    m.q.slice(0, 2).forEach((id, i) => { const j = J(id); if (!j) return; const sx = m.x + .1 + i * 2.3, sy = m.y + d + .2; add(sx + sy + 3.7, () => j.kind === 'part' ? ipart(sx + .5, sy + .4, 0, ucol(j)) : istand(sx, sy, ucol(j), .82)); });
+    const rlRem = m.t === 'rem' && S.mode === 'realiste'; if (rlRem) add(m.x + m.y + d + 1.5, () => ikitting(m, w, d));
+    m.q.slice(0, 2).forEach((id, i) => { const j = J(id); if (!j) return; const sx = m.x + .1 + i * 2.3, sy = m.y + d + .2 + (rlRem ? 1.95 : 0); add(sx + sy + 3.7, () => j.kind === 'part' ? ilot(j.lot, sx + .4, sy + .3, 0, ucol(j)) : istand(sx, sy, ucol(j), .82)); });
   }
   for (const j of S.jobs) {
     const atRec = Math.abs(j.px - RECP[0]) < 1 && Math.abs(j.py - RECP[1]) < 1;
     if (!['ready', 'assigned', 'wait', 'decide', 'kit'].includes(j.state) || atRec) continue;
+    if (j.state === 'kit' && S.mode === 'realiste') continue;   // dessiné dans la zone de kitting
     const x = j.px / T - 1.05, y = j.py / T - .8;
-    add(x + y + 3.7, () => (j.kind === 'part' ? ipart(x + .5, y + .4, 0, ucol(j)) : istand(x, y, ucol(j), .82)));
+    add(x + y + 3.7, () => (j.kind === 'part' ? ilot(j.lot, x + .45, y + .35, 0, ucol(j)) : istand(x, y, ucol(j), .82)));
   }
   // réception : trains arrivés ou en route ; expédition : rotables et trains libérés
   const rec = S.jobs.filter(j => ['arrive', 'ready', 'assigned', 'wait'].includes(j.state) && Math.abs(j.px - RECP[0]) < 1 && Math.abs(j.py - RECP[1]) < 1);
-  rec.slice(0, 4).forEach((j, i) => { const x = .8, y = REC.y + .2 + i * 1.7; add(x + y + 3, () => { if (j.state === 'arrive') ctx.globalAlpha = .45; istand(x, y, ucol(j), .78); ctx.globalAlpha = 1; }); });
+  rec.slice(0, 4).forEach((j, i) => { const x = .8, y = REC.y + .2 + i * 1.7;
+    if (j.state === 'arrive') {   // le camion arrive par le quai, s'arrête, le train glisse jusqu'à la réception
+      const t = 1 - (j.waitUntil - S.day) / ARR_D; if (t <= 0) return; const dock = y - 1.6, ty = t < .45 ? dock - Math.pow(1 - t / .45, 2) * 16 : dock; truckDock[j.id] = dock;
+      add(-3.2 + ty + 2, () => itruck(-3.2, ty));
+      if (t > .5) { const u = Math.min(1, (t - .5) / .4), sx = -2.2 + (x + 2.2) * u; add(sx + y + 3.2, () => istand(sx, y, ucol(j), .78)); }
+      return; }
+    add(x + y + 3, () => istand(x, y, ucol(j), .78)); });
+  for (let i = TRK.length - 1; i >= 0; i--) { const k = TRK[i], t = (S.day - k.d) / .45; if (t > 1 || t < 0) { TRK.splice(i, 1); continue; } const ty = (truckDock[k.id] != null ? truckDock[k.id] : REC.y) + t * t * 18; add(-3.2 + ty + 2, () => itruck(-3.2, ty)); }
   const stockN = PK.reduce((a, k) => a + (S.stock[k] || 0), 0);
   add(.7 + EXP.y + 4.5, () => irack(.6, EXP.y + .3, stockN));
   S.jobs.filter(j => j.state === 'lib').slice(0, 2).forEach((j, i) => { const x = 2.2, y = EXP.y + 4.2 + i * 1.7; add(x + y + 3, () => istand(x, y, ucol(j), .7)); });
   // chariots
   for (const l of S.lifts) {
     const j = l.job ? J(l.job) : null, cx = l.x / T, cy = l.y / T, carry = l.st === 'carry' && j;
-    add(cx + cy + 1, () => (l.type === 'cart' ? icart(cx, cy, l.dir, carry ? ucol(j) : null) : iforklift(cx, cy, l.dir, carry ? ucol(j) : null, l.path.length > 0)));
+    const nW = 1 + (l.with || []).length;
+    add(cx + cy + 1, () => (l.type === 'cart' ? icart(cx, cy, l.dir, carry ? ucol(j) : null, carry && j.kind === 'part' ? j.lot : null, nW) : iforklift(cx, cy, l.dir, carry ? ucol(j) : null, l.path.length > 0)));
   }
   { const t = now / 9000, ax = 7 + (Math.sin(t) + 1) / 2 * 24; add(ax + 29.2 + 1, () => iagv(ax, 29.15)); }   // robot de transport
   for (const [w, x, y] of npcSpots()) add(x + y + .2, () => inpc(w, x, y));
+  { const tp = chapTripPts(); if (tp) add(9998, () => drawChapTrip(tp)); }
+  if (outro) drawOutro(add); else if (S.retired) npcPos.postit = [1.55, EXP.y + 3.7, .1];
   L.sort((a, b) => a[0] - b[0]); for (const [, f] of L) { ctx.save(); safe('objets', f); ctx.restore(); }
   // gaines d'aspiration au-dessus de la zone chimique
   { const cz = ZONES.chem, chem = ms.filter(m => m.t === 'bain' || m.t === 'chrome'); if (chem.length) {
@@ -1541,7 +1842,8 @@ function drawIso() {
   if ((S.opts || {}).signs !== false) {
     for (const k in ZONES) { const r = ZONES[k]; isign(r.x + r.w / 2, r.y + r.h / 2, k === 'crane' ? 5.6 : 4.2, ...ZSIGN[k]); }
     for (const t in TSIGN) { const g = ms.filter(m => m.t === t && zoneAt(m.x, m.y) === 'free'); if (!g.length) continue; const cx = g.reduce((a, m) => a + m.x + mdims(m)[0] / 2, 0) / g.length, cy = g.reduce((a, m) => a + m.y + mdims(m)[1] / 2, 0) / g.length; isign(cx, cy, 3.8, ...TSIGN[t]); }
-    isign(2, REC.y + REC.h / 2, 3.4, 'RÉCEPTION', '#3b8be6'); isign(2, EXP.y + EXP.h / 2, 3.4, 'EXPÉDITION · FORM 1', '#0f7b8a');
+    isign(2, REC.y + REC.h / 2, 3.4, 'RÉCEPTION', '#3b8be6');
+    { const L = recLaunch(); if (L.n) ilabel(2, REC.y + REC.h - .4, 1.1, `⧗ ${L.n} en lancement · prochain dans ${Math.max(1, Math.ceil(L.next))} j`, '#5a6b86', '#c9d1dc'); } isign(2, EXP.y + EXP.h / 2, 3.4, 'EXPÉDITION · FORM 1', '#0f7b8a');
   }
   const names = (S.opts || {}).names || 'zoom';
   if (names === 'always' || (names === 'zoom' && icam.z >= 1.05)) for (const m of ms) { const [w, d] = mdims(m); ilabel(m.x + w / 2, m.y + d + .35, 0, MT[m.t].name); }
@@ -1631,12 +1933,16 @@ const zr = () => (build.on ? [.35, 2.2] : [.3, 2.4]);
 cv.addEventListener('pointerdown', e => {
   cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, {x: e.clientX, y: e.clientY});
   if (ptrs.size === 1) { moved = false; downT = performance.now(); planEat = false; if (build.on) { const r = planDown(e.clientX, e.clientY); if (r === 'eat') planEat = true; } }
+  if (ptrs.size === 1 && vurpiCanDrag()) { const [ix, iy] = s2i(e.clientX, e.clientY); vdrag = npcHit(ix, iy) === 'vurpi' ? {t0: performance.now(), x: e.clientX, y: e.clientY, on: false} : null; }
+  if (ptrs.size === 2) vdrag = null;
   if (ptrs.size === 2 && build.on) { planCand = null; planLine = null; }
   if (ptrs.size === 2) { const [a, b] = [...ptrs.values()], C = curCam(); pinch = {d: Math.hypot(a.x - b.x, a.y - b.y), z: C.z, w: s2c((a.x + b.x) / 2, (a.y + b.y) / 2)}; moved = true; }
 });
 cv.addEventListener('pointermove', e => {
   const p = ptrs.get(e.pointerId); if (!p) return;
   const dx = e.clientX - p.x, dy = e.clientY - p.y, C = curCam(); p.x = e.clientX; p.y = e.clientY;
+  tdUser = performance.now();
+  if (ptrs.size === 1 && vdrag) { if (vdrag.on) { vdrag.x = e.clientX; vdrag.y = e.clientY; vurpiFollow(); moved = true; return; } if (Math.hypot(e.clientX - vdrag.x, e.clientY - vdrag.y) > 8) vdrag = null; else return; }
   if (ptrs.size === 1 && build.on && planMove(e.clientX, e.clientY)) { if (planDrag || planLine) moved = true; }
   else if (ptrs.size === 1) { C.x -= dx / C.z; C.y -= dy / C.z; if (Math.abs(dx) > 2 || Math.abs(dy) > 2) { moved = true; if (!build.on) followId = null; } clampCam(); }
   else if (ptrs.size === 2 && pinch) {
@@ -1648,6 +1954,7 @@ const up = e => {
   const had = ptrs.has(e.pointerId); ptrs.delete(e.pointerId);
   if (ptrs.size < 2) pinch = null;
   if (had && ptrs.size === 0 && build.on) { if (planEat) { planEat = false; return; } if (planUp()) return; }
+  if (vdrag) { const was = vdrag.on; vdrag = null; if (was) { vurpiDrop(); return; } }
   if (had && ptrs.size === 0 && !moved && performance.now() - downT < 450) tap(e.clientX, e.clientY);
 };
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', e => { ptrs.delete(e.pointerId); pinch = null; });
@@ -1663,7 +1970,9 @@ function hitMachineIso(ix, iy) {
   return null;
 }
 function tap(sx, sy) {
+  if (sheetKind === 'parrot') return;   // la vurpillade reste affichée jusqu'à « Retour au jeu »
   if (build.on) {
+    if (spagV) return;
     const [wx, wy] = s2w(sx, sy), tx = Math.floor(wx / T), ty = Math.floor(wy / T);
     planTapEmpty(tx, ty); return;
   }
@@ -1673,7 +1982,7 @@ function tap(sx, sy) {
   const who = npcHit(ix, iy); if (who) { npcTap(who); return; }
   const m = hitMachineIso(ix, iy);
   if (m) { selected = m.id; openMachine(m.id); snd('click'); return; }
-  if (inR(REC, tx, ty) || (tx < 0 && ty >= REC.y && ty < REC.y + REC.h)) { openInfo('Réception', 'Les trains arrivent ici par camion. Ils attendent un bâti de démontage libre, puis partent sous le pont roulant.'); return; }
+  if (inR(REC, tx, ty) || (tx < 0 && ty >= REC.y && ty < REC.y + REC.h)) { const L = recLaunch(); openInfo('Réception', `Les trains arrivent ici par camion. Avant le démontage, chacun attend son <b>lancement</b> : dossier de travail, gamme, contrôle d’entrée. Pendant ce temps, il reste à la réception, même si le démontage est libre.${L.n ? `<br><br><b>${L.n} train${L.n > 1 ? 's' : ''} en lancement</b> · le prochain part dans ${Math.max(1, Math.ceil(L.next))} j.` : ''}<br><br>Pour raccourcir ces attentes : l’arbre <b>Méthodes</b> (Vincent et Christophe) et des postes de niveau supérieur.`); return; }
   if (inR(EXP, tx, ty)) { openExp(); return; }
   const b = BAYS.find(b => inR(b.r, tx, ty) && !S.bays[b.id].open); if (b) { openBay(b.id); return; }
   selected = null; closeSheet();
@@ -1941,6 +2250,20 @@ function drawPlan() {
     ctx.fillStyle = 'rgba(2,10,25,.45)'; ctx.beginPath(); ctx.rect(-600, -600, WW + 1200, WH + 1200); ctx.rect(zc.x * T + zc.w * T, zc.y * T, -zc.w * T, zc.h * T); ctx.fill('evenodd');
     ctx.strokeStyle = `rgba(255,107,107,${.5 + .5 * p})`; ctx.lineWidth = 4; ctx.setLineDash([10, 6]); ctx.strokeRect(zc.x * T + 3, zc.y * T + 3, zc.w * T - 6, zc.h * T - 6); ctx.setLineDash([]);
   }
+  if (chapSugg) drawChapPlan(z);
+  if (spagV) drawSpag(z);
+}
+function drawChapPlan(z) {   // chapitre « allées » : trajet actuel en rouge, allée suggérée en bleu, nouveau trajet en vert
+  const g = chapSugg; ctx.setTransform(z, 0, 0, z, -cam.x * z, -cam.y * z);
+  const line = (pts, col, w, dash) => { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.setLineDash(dash || []); ctx.lineJoin = 'round'; ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke(); ctx.setLineDash([]); };
+  line(g.before, 'rgba(255,107,107,.9)', 4, [10, 8]);
+  for (const [x, y] of g.tiles) { const on = plan && plan.aisle[y * MAP_W + x] === '1'; ctx.fillStyle = on ? 'rgba(53,201,138,.35)' : 'rgba(89,193,255,.3)'; ctx.fillRect(x * T + 1, y * T + 1, T - 2, T - 2); ctx.strokeStyle = on ? '#35c98a' : '#59c1ff'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.strokeRect(x * T + 2, y * T + 2, T - 4, T - 4); ctx.setLineDash([]); }
+  if (g.path.length) line(g.path.map(([x, y]) => [(x + .5) * T, (y + .5) * T]), '#35c98a', 5);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const tagAt = (p, txt, bg, fg) => { const sx = (p[0] - cam.x) * cam.z, sy = (p[1] - cam.y) * cam.z; ctx.font = '800 11.5px system-ui'; const w = ctx.measureText(txt).width + 16; ctx.fillStyle = bg; rr(sx - w / 2, sy - 22, w, 19, 9.5); ctx.fill(); ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.fillText(txt, sx, sy - 8.5); ctx.textAlign = 'left'; };
+  const mid = a => a[Math.floor(a.length / 2)];
+  tagAt(mid(g.before), `avant : ${g.d0} cases`, '#ff6b6b', '#fff');
+  if (g.path.length) tagAt(((t) => [(t[0] + .5) * T, (t[1] + .5) * T])(mid(g.path)), `après : ${g.d1} cases`, '#35c98a', '#06122a');
 }
 function linePath(a, b) {   // allée en ligne droite ou en L (horizontale puis verticale)
   const p = [], sx = Math.sign(b[0] - a[0]), sy = Math.sign(b[1] - a[1]);
@@ -1963,6 +2286,7 @@ function linkToNetwork(d) {   // chemin le plus court du point de sortie du post
 // --- gestes du mode plan (appelés par la gestion des pointeurs) ---
 function hitDraft(wx, wy) { for (let i = plan.ms.length - 1; i >= 0; i--) { const d = plan.ms[i], [w, h] = dims(d); if (wx >= d.x * T - 4 && wx <= (d.x + w) * T + 4 && wy >= d.y * T - 4 && wy <= (d.y + h) * T + 4) return d; } return null; }
 function planDown(sx, sy) {
+  if (spagV) return null;   // vue spaghetti : lecture seule (on peut seulement déplacer la vue)
   const [wx, wy] = s2w(sx, sy), tx = Math.floor(wx / T), ty = Math.floor(wy / T);
   if (PLAN.tab === 'allees') { planLine = {a: [tx, ty], b: [tx, ty]}; return true; }
   const sd = selD();
@@ -1972,6 +2296,7 @@ function planDown(sx, sy) {
   return false;
 }
 function planMove(sx, sy) {
+  if (spagV) return false;
   const [wx, wy] = s2w(sx, sy);
   if (planLine) { planLine.b = [Math.floor(wx / T), Math.floor(wy / T)]; return true; }
   if (planDrag) {
@@ -1990,6 +2315,7 @@ function planMove(sx, sy) {
   return false;
 }
 function planUp() {
+  if (spagV) return;
   if (planLine) { const pts = linePath(planLine.a, planLine.b); planLine = null; planPush(); const n = setAisle(pts, PLAN.tool === 'trace' ? '1' : '0'); if (!n) planHist.pop(); else snd('place'); planRefresh(); return true; }
   if (planDrag) { planDrag = null; $('buildbar').classList.remove('min'); planRefresh(); return true; }
   if (planCand) { planSel = planCand.d.id; planCand = null; PLAN.tab = PLAN.tab === 'allees' ? 'postes' : PLAN.tab; $('buildbar').classList.remove('min'); planRefresh(); snd('click'); return true; }
@@ -2132,6 +2458,38 @@ function tutoChromeFocus() {   // tuto : la ligne de chromage est déjà posée 
   focusOn(zc.x + zc.w / 2 - 1.5, zc.y + zc.h / 2 - 1, .4, Math.min(1.1, innerWidth / ((zc.w + 6) * T)));
 }
 
+// ---------- vue spaghetti d'un train livré : le tracé réel de chaque lot ----------
+let spagV = null;
+const LOTSC = {T: '#ffd84d', C: '#ff8a5c', A: '#59e0ff', S: '#8ee36b', P: '#d18bff'};
+function spagData(h) {   // segments réels ; les trajets identiques de plusieurs lots sont regroupés en faisceau
+  const segs = [], key = sg => `${sg.f}>${sg.t}>${sg.p[0]}>${sg.p[sg.p.length - 1]}`, map = {};
+  for (const L of (h.lots || [])) for (const sg of (L.tr || [])) { const k = key(sg); if (!map[k]) { map[k] = {p: sg.p, c: sg.c, f: sg.f, t: sg.t, lots: []}; segs.push(map[k]); } if (!map[k].lots.includes(L.k)) map[k].lots.push(L.k); }
+  const len = p => p.reduce((a, q, i) => i ? a + Math.abs(q[0] - p[i - 1][0]) + Math.abs(q[1] - p[i - 1][1]) : 0, 0);
+  for (const g of segs) g.len = len(g.p);
+  return {segs, train: (h.trace || []).map(sg => sg.p), len};
+}
+function drawSpag(z) {
+  const h = S.history.find(x => x.id === spagV.hid); if (!h) return; const D = spagData(h), K = 1 / cam.z, only = spagV.only;
+  ctx.setTransform(z, 0, 0, z, -cam.x * z, -cam.y * z); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  const poly = (p, col, w, off, dash, a) => { ctx.globalAlpha = a == null ? 1 : a; ctx.strokeStyle = col; ctx.lineWidth = w; ctx.setLineDash(dash || []); ctx.beginPath();
+    p.forEach((q, i) => { const n = p[Math.min(i + 1, p.length - 1)], pv = p[Math.max(i - 1, 0)], dx = n[0] - pv[0], dy = n[1] - pv[1], l = Math.hypot(dx, dy) || 1, ox = -dy / l * off, oy = dx / l * off;
+      const x = q[0] * T + ox, y = q[1] * T + oy; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1; };
+  if (!only) for (const p of D.train) poly(p, '#ffffff', 2.2 * K, 0, [6 * K, 5 * K], .8);
+  for (const g of D.segs) {
+    const ls = only ? g.lots.filter(k => k === only) : g.lots; if (!ls.length) continue; const n = ls.length, gap = 3.4 * K;
+    poly(g.p, 'rgba(0,0,0,.45)', (n * gap + 3 * K), 0);
+    ls.forEach((k, i) => poly(g.p, LOTSC[k], (only ? 4.2 : 2.8) * K, (i - (n - 1) / 2) * gap, g.c ? [5 * K, 4 * K] : null));
+  }
+  // repères : départ (démontage) et arrivée (kitting)
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+function spagFit(h) {
+  const D = spagData(h), P = D.segs.flatMap(g => g.p).concat(D.train.flat()); if (!P.length) return;
+  const xs = P.map(p => p[0] * T), ys = P.map(p => p[1] * T), x0 = Math.min(...xs) - 2 * T, x1 = Math.max(...xs) + 2 * T, y0 = Math.min(...ys) - 2 * T, y1 = Math.max(...ys) + 2 * T;
+  const top = 130, bot = 250, vh = innerHeight - top - bot; cam.z = Math.max(.25, Math.min(1.4, innerWidth / (x1 - x0), vh / (y1 - y0)));
+  cam.x = (x0 + x1) / 2 - innerWidth / cam.z / 2; cam.y = (y0 + y1) / 2 - (top + vh / 2) / cam.z; clampCam();
+}
+
 // =====================================================================
 // 6. INTERFACE
 // =====================================================================
@@ -2189,6 +2547,7 @@ function offerCard(o) {
     <div class="card" style="margin:8px 0 0;background:var(--card2)"><div class="row sb sm"><b>Charge atelier</b><span><b>${pctTxt(L0.pct)}</b> → <b class="${loadCls(L1.pct)}">${pctTxt(L1.pct)}</b></span></div>
       <div class="bar ${L1.pct > 100 ? 'r' : (L1.pct > 85 ? 'y' : 'g')}" style="margin:6px 0 4px"><i style="width:${Math.min(100, isFinite(L1.pct) ? L1.pct : 100)}%"></i></div>
       <div class="xs mut">${!isFinite(L1.pct) ? (o.tuto ? `Il manque une ligne de <b>${MT[L1.t].short.toLowerCase()}</b> : on l’installera ensemble au bon moment.` : `<b class="bad">Poste manquant : ${MT[L1.t].short}</b>. Ce contrat ne pourra pas être tenu sans lui.`) : (L1.pct > 85 && add ? `Goulot prévu : <b style="color:#ffcf6e">${MT[L1.t].short}</b>. Un 2ᵉ poste ou une amélioration ramènerait la charge à ${pctTxt(add.pct)}.` : `Goulot : ${L1.t ? MT[L1.t].short : '–'}. Capacité suffisante.`)}</div></div>
+    ${!o.tuto && L1.pct > 85 && isFinite(L1.pct) ? `<button class="btn alt" data-a="chargeoff" data-id="${o.id}" style="margin-top:8px;width:100%">📊 Voir la charge avec cette offre</button>` : ''}
     <div class="btns">${o.tuto ? '' : `<button class="btn alt" data-a="decline" data-id="${o.id}">Décliner</button>`}<button class="btn" data-a="sign" data-id="${o.id}">${pc ? 'Accepter la commande' : 'Signer le contrat'}</button></div></div>`;
 }
 let ctab = 'cur';
@@ -2265,10 +2624,11 @@ function panelProgression() {
   return h;
 }
 // ---------- Menu ----------
+const MODES = tuto => `<div class="modes"><div class="mode ${S.mode !== 'realiste' ? 'on' : ''}" data-a="setmode" data-id="arcade"><b style="color:#1f62b5">Arcade</b><div class="xs mut">Le train circule entier${tuto ? ' · conseillé' : ''}</div></div><div class="mode ${S.mode === 'realiste' ? 'on' : ''}" data-a="setmode" data-id="realiste"><b style="color:#f3b23f">Réaliste</b><div class="xs mut">5 lots + kit de composants · bêta</div></div></div>`;
 function panelMenu() {
   const st = S.stats;
   return `<h4>Progression</h4>${panelProgression()}<h4>Partie</h4><div class="card"><div class="kv"><span>Jour</span><b>${Math.floor(S.day) + 1}</b><span>Trains livrés</span><b>${st.delivered}</b><span>Dont en retard</span><b>${st.late}</b><span>Série en cours</span><b>🔥 ${S.streak || 0}</b><span>Chiffre d’affaires</span><b>${fmt(st.revenue)}</b><span>Machines</span><b>${S.machines.length}</b><span>Programmes agréés</span><b>${PK.filter(k => S.unlocked[k]).length}/8</b></div></div>
-  <h4>Mode de jeu</h4><div class="modes"><div class="mode on"><b style="color:#1f62b5">Arcade</b><div class="xs mut">Le train circule entier</div></div><div class="mode off"><b style="color:#f3b23f">Réaliste</b><div class="xs mut">Flux éclaté + kitting · bientôt</div></div></div>
+  <h4>Mode de jeu</h4>${MODES()}<div class="xs mut" style="margin-top:4px">Chaque mode a sa propre sauvegarde : tu passes de l’un à l’autre sans rien perdre.</div>
   <h4>Réglages</h4><div class="card"><div class="row sb"><span>Effets sonores</span><input type="checkbox" class="tog" data-a="sound" ${S.sound ? 'checked' : ''}></div>
   <div class="row sb" style="margin-top:10px"><span>Menus</span></div>${THEMES()}
   <div class="row sb" style="margin-top:10px"><span>Notifications</span><div class="seg"><button data-a="notif" data-id="ess" class="${S.opts.notif !== 'all' ? 'on' : ''}">Essentielles</button><button data-a="notif" data-id="all" class="${S.opts.notif === 'all' ? 'on' : ''}">Toutes</button></div></div>
@@ -2327,11 +2687,11 @@ function sheetDrag() {   // glisser vers le bas pour fermer la fiche (poignée, 
   };
   const onGrab = (el, y) => !!(el && el.closest && el.closest('.grab')) || (y - sh.getBoundingClientRect().top < 30);
   // Écrans tactiles : événements touch (non passifs) pour pouvoir bloquer le défilement natif pendant le glissé
-  sh.addEventListener('touchstart', e => { if (e.touches.length !== 1) { y0 = null; return; } const t = e.touches[0]; begin(t.clientX, t.clientY, onGrab(e.target, t.clientY)); }, {passive: true});
+  sh.addEventListener('touchstart', e => { if (e.touches.length !== 1 || sheetKind === 'parrot') { y0 = null; return; } const t = e.touches[0]; begin(t.clientX, t.clientY, onGrab(e.target, t.clientY)); }, {passive: true});
   sh.addEventListener('touchmove', e => { const t = e.touches[0]; if (move(t.clientX, t.clientY) && e.cancelable) e.preventDefault(); }, {passive: false});
   sh.addEventListener('touchend', end); sh.addEventListener('touchcancel', end);
   // Souris (ordinateur) : poignée uniquement
-  sh.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse' || !onGrab(e.target, e.clientY)) return; begin(e.clientX, e.clientY, true); sh.setPointerCapture(e.pointerId); });
+  sh.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse' || sheetKind === 'parrot' || !onGrab(e.target, e.clientY)) return; begin(e.clientX, e.clientY, true); sh.setPointerCapture(e.pointerId); });
   sh.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') move(e.clientX, e.clientY); });
   sh.addEventListener('pointerup', e => { if (e.pointerType === 'mouse') end(); });
 }
@@ -2361,22 +2721,107 @@ function machineHtml(id) {
   const queue = m.q.map(J).filter(Boolean);
   return `<div class="row sb"><h3>${d.name}</h3><span class="tag ${m.q.length >= 4 ? 't-aog' : (m.q.length >= 2 ? 't-w' : 't-ok')}">${m.q.length >= 4 ? 'Goulot' : (m.q.length >= 2 ? 'Chargé' : 'Fluide')}</span></div>
     <div class="sm mut" style="margin-top:3px">${OPN[d.op]} · niveau ${m.lvl}/3 · cadence ×${nf1.format(1 + .3 * (m.lvl - 1))} · se pose ${ZNAME[d.z[0]]}</div>
+    ${m.waitKit ? `<div class="card" style="margin-top:8px;border-color:var(--bad)"><div class="sm"><b class="bad">🔩 Kit de composants manquant</b> : ${(J(m.q[0]) && J(m.q[0]).kitMiss || []).map(k => FAMS.find(f => f.k === k).n.toLowerCase()).join(', ')}. Le remontage reprend dès la livraison.</div><button class="btn alt" data-a="store" style="margin-top:6px">📦 Ouvrir le magasin</button></div>` : ''}
     <div class="sm" style="margin-top:10px">${j ? `En cours : <b>${j.client ? CLIENTS[j.client].name : 'Stock d’échange'}</b> · ${PROGS[j.prog].name}` : 'Libre'}</div>
     ${stepsHtml(m)}
     <div class="kv" style="margin-top:6px"><span>File d’attente</span><b>${m.q.length} train${m.q.length > 1 ? 's' : ''} · ${nf1.format(m.q.reduce((a, id) => a + (J(id) ? needOf(J(id), m.t, m) : 0), 0))} j de travail</b><span>Taux d’occupation</span><b>${Math.round(m.util * 100)} %</b></div>
     ${queue.length ? `<div class="xs mut" style="margin-top:6px">En attente : ${queue.slice(0, 4).map(q => q.client ? CLIENTS[q.client].name : 'stock').join(', ')}${queue.length > 4 ? '…' : ''}</div>` : ''}
     ${m.lock ? `<div class="card" style="margin-top:8px;border-color:var(--bad)"><b>🔒 Poste consigné</b><div class="xs mut">${machineBusy(m) ? `Il ne reçoit plus de trains et termine sa file (${(m.job ? 1 : 0) + m.q.length} restant${(m.job ? 1 : 0) + m.q.length > 1 ? 's' : ''}).` : 'Prêt pour intervention : tu peux le déplacer ou le vendre en mode construction.'}</div></div>` : ''}
-    ${S.day < (m.down || 0) ? `<div class="act" style="margin-top:8px">${AVATAR(15, 'andreas')}<div class="ad"><b>⚠ En panne encore ${Math.ceil(m.down - S.day)} j</b><div>Réparation express : reprise sous 3 jours.</div></div><button class="btn" data-a="mrepair" data-id="${m.id}" data-cost="${Math.round(MT[m.t].cost * .4)}">${fmt(Math.round(MT[m.t].cost * .4))}</button></div>` : ''}
+    ${S.day < (m.down || 0) ? `<div class="act" style="margin-top:8px">${AVATAR(15, chief())}<div class="ad"><b>⚠ En panne encore ${Math.ceil(m.down - S.day)} j</b><div>Réparation express : reprise sous 3 jours.</div></div><button class="btn" data-a="mrepair" data-id="${m.id}" data-cost="${Math.round(MT[m.t].cost * .4)}">${fmt(Math.round(MT[m.t].cost * .4))}</button></div>` : ''}
     ${m.q.length >= 2 ? diagHtml('queue', d.op) : ''}
     <div class="btns">${m.lvl < 3 ? `<button class="btn" data-a="upgrade" data-id="${m.id}" data-cost="${uc}">Améliorer · ${fmt(uc)}</button>` : '<button class="btn" disabled>Niveau max</button>'}<button class="btn ${m.lock ? '' : 'danger'}" data-a="lock" data-id="${m.id}">${m.lock ? 'Lever la consignation' : '🔒 Consigner'}</button></div>
     <div class="btns"><button class="btn alt" data-a="closesheet">Fermer</button></div>`;
 }
-let chargeOpen = null;   // types dépliés dans la fenêtre Charge (par défaut : le goulot)
+function openParrot(i, n) {   // le perroquet raconte une vurpillade : reste affichée jusqu'à « Retour au jeu »
+  const next = n < PARROT.length ? (n + 1) * 1000 - Math.floor(S.day) : 0;
+  const body = i < 0 ? `<p class="sm">Le perroquet n’a encore rien à raconter…</p><div class="xs mut">Première vurpillade au jour 1000${next > 0 ? ` (dans ${next} jours)` : ''}.</div>`
+    : `<div class="card" style="background:var(--card2);margin-top:8px"><div class="sm" style="font-size:16px;line-height:1.45"><i>« ${PARROT[i]} »</i></div></div>
+       <div class="xs mut" style="margin-top:8px">Vurpillade n°${i + 1} · ${n}/${PARROT.length} débloquées${next > 0 ? ` · la suivante dans ${next} jours` : ''}</div>`;
+  openSheet('parrot', `<style>#sheet .grab{visibility:hidden}</style><div class="row" style="gap:10px"><svg width="34" height="40" viewBox="0 0 34 40"><path d="M15 22 L19 22 L24 39 L20 39 Z" fill="#1f5fbf"/><ellipse cx="16" cy="19" rx="7" ry="10" fill="#d7262e"/><ellipse cx="19" cy="20" rx="3.4" ry="7" fill="#f2c230" transform="rotate(-15 19 20)"/><ellipse cx="20" cy="25" rx="2.6" ry="4.4" fill="#1f5fbf" transform="rotate(-15 20 25)"/><circle cx="14" cy="8" r="6" fill="#d7262e"/><circle cx="12" cy="7" r="2.2" fill="#fff"/><circle cx="11.7" cy="7" r="1" fill="#111"/><path d="M8 7 L2 11 L8 12 Z" fill="#e9e0cf"/></svg><div><h3>Vurpi Story</h3><div class="xs mut">Le perroquet du bureau des méthodes</div></div></div>${body}
+    <div class="btns"><button class="btn" data-a="closesheet">Retour au jeu</button></div>`);
+}
+function openKit(wo) {   // mode Réaliste : où sont les lots d'un train
+  const k = S.kits[wo]; if (!k) { closeSheet(); return; }
+  const v = lotsTrains().find(x => x.wo === +wo), rk = jRisk(v), o = jOrder(v);
+  const rows = LOTS.map(L => { const p = S.jobs.find(x => x.kind === 'part' && x.wo === +wo && x.lot === L.k); if (!p) return '';
+    const done = p.state === 'kit' ? L.ops.length : L.ops.length - (p.ops.length - 1), st = jstat(p), eta = p.state === 'kit' ? 0 : jEta(Object.assign({}, p, {ops: p.ops.filter(x => x !== 'rem')}));
+    return `<div class="lotr"><i class="lsw" style="background:${LOTC[L.k]}"></i><div><b>${L.n}</b> <span class="xs mut">·${L.k}</span><div class="steps">${L.ops.map((_, i) => `<u class="${i < done ? 'd' : (i === done && p.state === 'proc' ? 'c' : '')}"></u>`).join('')}</div></div><span class="xs" style="text-align:right;color:${st.c}">${st.ic} ${st.t}${eta > 0 ? `<br><span class="mut">≈ ${Math.round(eta)} j</span>` : ''}</span><button class="btn alt sm2" data-a="lotview" data-id="${p.id}">📍</button></div>`; }).join('');
+  const slow = S.jobs.filter(x => x.kind === 'part' && x.wo === +wo && x.state !== 'kit').map(p => ({p, e: jEta(Object.assign({}, p, {ops: p.ops.filter(x => x !== 'rem')}))})).sort((a, b) => b.e - a.e)[0];
+  const miss = kitMissing(v);
+  openSheet('kit', `<div class="row sb"><h3>${jcode(v)} · ${PROGS[v.prog].name}</h3><span class="tag">${v.client ? CLIENTS[v.client].name : 'Stock'}</span></div>
+    <div class="xs mut" style="margin-top:3px">${o ? `Objectif ${o.tat} j · J+${Math.floor(S.day - v.created)}` : ''}${rk ? ` · livraison estimée ${rk.late ? '<b class="bad">en retard</b>' : 'à l’heure'}` : ''}</div>
+    <div class="row sb sm" style="margin-top:8px"><b>Kitting ${k.got.length}/${LOTS.length}</b><span class="xs mut">le remontage démarre quand tout est là</span></div>
+    <div class="lbar"><i style="width:${k.got.length / LOTS.length * 100}%;background:var(--warn)"></i></div>${rows}
+    <div class="lotr"><i class="lsw" style="background:${LOTC.K}"></i><div><b>Kit composants</b> <span class="xs mut">·K</span></div><span class="xs" style="text-align:right;color:${miss.length ? 'var(--bad)' : 'var(--ok)'}">${miss.length ? '⚠ manque : ' + miss.map(x => FAMS.find(f => f.k === x).n.toLowerCase()).join(', ') : '✓ disponible au magasin'}</span><button class="btn alt sm2" data-a="store">📦</button></div>
+    ${slow ? `<div class="card" style="margin-top:10px;background:var(--card2)"><div class="row" style="gap:10px">${AVATAR(18, 'mickael')}<div class="sm">${slow.e < 1 ? `Dernier lot attendu : <b>${lotOf(slow.p).n.toLowerCase()}</b>, il arrive (${jstat(slow.p).t.toLowerCase()}).` : `Le remontage attendra <b>${lotOf(slow.p).n.toLowerCase()}</b> (≈ ${Math.round(slow.e)} j) : ${jstat(slow.p).t.toLowerCase()}.`}</div></div></div>` : ''}
+    <div class="btns"><button class="btn alt" data-a="closesheet">Fermer</button></div>`);
+}
+const LOTC = Object.assign({}, LOTSC, {K: '#f3b23f'});
+function openStore() {   // magasin de composants : stock par famille, commandes, réappro auto
+  const st = storeS();
+  const rows = FAMS.map(f => { const n = st.fam[f.k], oo = st.ord.filter(o => o.k === f.k), c = n <= 1 ? 'var(--bad)' : (n < st.thr ? 'var(--warn)' : 'var(--ok)');
+    return `<div class="famr"><div><b>${f.n}</b><div class="lbar"><i style="width:${Math.min(100, n / 12 * 100)}%;background:${c}"></i></div>${oo.length ? `<div class="xs mut">🚚 ${oo.map(o => `${o.n} le jour ${Math.floor(o.at) + 1}${o.ex ? ' (express)' : ''}`).join(' · ')}</div>` : ''}</div><b style="color:${c}">${n}</b>
+      <div class="famb"><button class="btn alt sm2" data-a="sord" data-id="${f.k}" data-cost="${famCost(f.k, st.qty)}">+${st.qty} · ${fmt(famCost(f.k, st.qty))}<small>${ST_DAYS}–${ST_DAYS + 3} j</small></button><button class="btn alt sm2" data-a="sordx" data-id="${f.k}" data-cost="${famCost(f.k, st.qty, true)}">⚡ ${fmt(famCost(f.k, st.qty, true))}<small>${EX_DAYS} j</small></button></div></div>`; }).join('');
+  const val = FAMS.reduce((a, f) => a + st.fam[f.k] * f.c, 0);
+  openSheet('store', `<div class="row sb"><h3>Magasin · composants</h3><span class="tag">kits en stock</span></div>
+    <div class="xs mut" style="margin:3px 0 6px">1 kit par remontage (2 kits de joints si fuite au vérin). Le remontage attend s’il en manque.</div>${rows}
+    <div class="row sb card" style="margin-top:10px;background:var(--card2)"><div><b class="sm">Réappro automatique</b><div class="xs mut">commande ${st.qty} kits en standard sous ${st.thr} kits</div></div><input type="checkbox" class="tog" data-a="sauto" ${st.auto ? 'checked' : ''}></div>
+    <div class="kv" style="margin-top:8px"><span>Stock immobilisé</span><b>${fmt(val)}</b><span>Délais</span><b>standard ${ST_DAYS}–${ST_DAYS + 3} j · express ${EX_DAYS} j (+${Math.round((EX_MUL - 1) * 100)} %)</b></div>
+    <div class="btns"><button class="btn alt" data-a="closesheet">Fermer</button></div>`);
+  liveUpdate($('sheet'));
+}
+
+const LOTN = {T: 'Tige', C: 'Caisson', A: 'Axes', S: 'Supports', P: 'Pièces'};
+function lotsCard(h) {   // mode Réaliste : durée de chaque lot jusqu'au kitting, lot critique, accès au spaghetti
+  const hasTr = (h.lots && h.lots.some(L => L.tr && L.tr.length)) || (h.trace && h.trace.length);
+  if (!h.lots) return hasTr ? `<button class="btn alt" data-a="spag" data-id="${h.id}" style="margin-top:8px;width:100%">🍝 Voir le parcours du train</button>` : '';
+  const Ls = h.lots.map(L => ({L, d: Math.max(0, L.e - L.s), lot: LOTS.find(x => x.k === L.k)})).sort((a, b) => b.d - a.d), mx = Math.max(.1, Ls[0].d);
+  const waste = Ls[Ls.length - 1], wd = mx - waste.d;
+  return `<div class="card" style="margin-top:8px"><b class="sm">Lots : qui a fait attendre le remontage ?</b><div class="xs mut" style="margin:2px 0 6px">Du démontage au kitting · le lot le plus long fixe la date du remontage</div>
+    ${Ls.map((x, i) => `<div class="lotq"><span style="color:${LOTSC[x.L.k]}"><b>${LOTN[x.L.k]}</b>${i === 0 ? '<i class="crit">critique</i>' : ''}</span><div class="gb2"><i style="width:${x.d / mx * 100}%;background:${LOTSC[x.L.k]}"></i></div><b>${nf1.format(x.d)} j</b></div>`).join('')}
+    ${wd > 8 ? `<div class="xs mut" style="margin-top:4px">${waste.lot.n} : ${Math.round(wd)} j d’attente au kitting, rien ne sert de les accélérer.</div>` : ''}
+    ${hasTr ? `<button class="btn" data-a="spag" data-id="${h.id}" style="margin-top:8px;width:100%">🍝 Voir le spaghetti des lots</button>` : ''}</div>`;
+}
+function spagUI() {   // barre du haut (retour, une puce par lot) et panneau d'analyse en bas
+  const bar = $('spagbar'), pan = $('spagpanel'); if (!spagV) { bar.classList.add('hidden'); pan.classList.add('hidden'); return; }
+  const h = S.history.find(x => x.id === spagV.hid); if (!h) return; const D = spagData(h), only = spagV.only;
+  const lotLen = k => D.segs.filter(g => g.lots.includes(k)).reduce((a, g) => a + g.len, 0);
+  bar.classList.remove('hidden'); pan.classList.remove('hidden');
+  bar.innerHTML = `<div class="row sb"><button class="btn alt sm2" data-a="spagback" style="flex:none">← Rapport</button><b class="sm">${h.lots ? 'Spaghetti' : 'Parcours'} · WO-${h.wo}</b><span class="xs mut">vue plan</span></div>
+    <div class="spchips">${(h.lots || []).map(L => `<button class="spchip ${only === L.k ? 'on' : (only ? 'off' : '')}" data-a="spagonly" data-id="${L.k}"><i style="background:${LOTSC[L.k]}"></i>${LOTN[L.k]} ${Math.round(lotLen(L.k))} m</button>`).join('')}${D.train.length ? `<span class="spchip ${only ? 'off' : ''}"><i class="dash"></i>Train entier</span>` : ''}</div>`;
+  if (!only) {
+    const all = D.segs.reduce((a, g) => a + g.len * g.lots.length, 0), shared = D.segs.filter(g => g.lots.length > 1), lg = D.segs.slice().sort((a, b) => b.len - a.len)[0];
+    const nm = id => { const m = M(id); return m ? MT[m.t].short.toLowerCase() : (id == null ? 'démontage' : 'un poste déplacé'); };
+    pan.innerHTML = h.lots ? `<div class="row sb"><b class="sm">${Math.round(all)} m parcourus par les lots</b><span class="xs mut">${D.segs.reduce((a, g) => a + g.lots.length, 0)} trajets · ${shared.length} partagés</span></div>
+      ${lg ? `<div class="spcard"><b class="ba">Plus long trajet :</b> ${nm(lg.f)} → ${nm(lg.t)}, <b>${Math.round(lg.len)} m</b>, fait par ${lg.lots.map(k => LOTS.find(x => x.k === k).n.toLowerCase()).join(', ')}.</div>` : ''}
+      <div class="xs mut" style="margin-top:6px">Touche une couleur pour isoler un lot · traits côte à côte = trajet fait par plusieurs lots · pointillés = pont roulant</div>`
+      : `<div class="row sb"><b class="sm">${Math.round((h.trace || []).reduce((a, sg) => a + D.len(sg.p), 0))} m parcourus par le train</b><span class="xs mut">${(h.trace || []).length} trajets</span></div>`;
+    return;
+  }
+  const L = h.lots.find(x => x.k === only), lot = LOTS.find(x => x.k === only), A = analyse({tl: L.tl, trips: [], created: L.s, done: L.e}), sm = A.sum;
+  const parts = [['#1e9e6a', sm.proc], ['#8ea2c4', sm.adm], ['#e8a317', sm.queue], ['#7fb0e6', sm.lift], ['#1f62b5', sm.carry], ['#8b5cd6', sm.piece + sm.decision]];
+  const span = Math.max(.5, L.e - L.s), X = d => ((d - L.s) / span * 100).toFixed(1) + '%', W = (a, b) => Math.max(.6, (b - a) / span * 100).toFixed(1) + '%';
+  let pend = null; const rows = L.tl.map(r => { if (r.op === 'adm') { pend = r; return ''; } const ad = pend && pend.f === r.op ? pend : null; pend = null; if (r.op === 'kitr') return '';
+    const nm = r.op === 'decision' ? 'Décision CND' : (r.op === 'piece' ? 'Attente pièce' : OPN[r.op]), q = Math.max(0, r.s - r.q), hot = q > 3;
+    const bars = (ad ? `<i style="left:${X(ad.r)};width:${W(ad.r, ad.e)};background:#8ea2c4"></i>` : '') + ((r.op === 'piece' || r.op === 'decision') ? `<i style="left:${X(r.r)};width:${W(r.r, r.e)};background:#8b5cd6"></i>` : `<i style="left:${X(r.r)};width:${W(r.r, r.a)};background:#7fb0e6"></i><i style="left:${X(r.a)};width:${W(r.a, r.q)};background:#1f62b5"></i><i style="left:${X(r.q)};width:${W(r.q, r.s)};background:#e8a317"></i><i style="left:${X(r.s)};width:${W(r.s, r.e)};background:#1e9e6a"></i>`);
+    return `<div class="gr"><span class="${hot ? 'bad' : ''}">${nm}</span><div class="gb">${bars}</div></div>`; }).join('');
+  const segs = D.segs.filter(g => g.lots.includes(only)), lg = segs.slice().sort((a, b) => b.len - a.len)[0], nm = id => { const m = M(id); return m ? MT[m.t].short.toLowerCase() : 'démontage'; };
+  const worst = Object.entries(A.worst ? {[A.worst[0]]: A.worst[1]} : {})[0], recs = [];
+  if (worst && worst[1] > 3 && OP2MT[worst[0]]) recs.push(`<div class="sprec"><b>${OPN[worst[0]]} : ${nf1.format(worst[1])} j d’attente devant le poste</b>Un 2ᵉ poste ou un niveau de plus.</div>`);
+  if (lg && lg.len > 22) recs.push(`<div class="sprec" style="border-color:#1f62b5"><b>Rapprocher ${nm(lg.f)} et ${nm(lg.t)}</b>${Math.round(lg.len)} m à chaque passage${lg.lots.length > 1 ? `, pour ${lg.lots.length} lots sur 5` : ''}.</div>`);
+  if (sm.lift > 2) recs.push(`<div class="sprec" style="border-color:#7fb0e6"><b>${nf1.format(sm.lift)} j à attendre un chariot</b>Un chariot à lots de plus.</div>`);
+  pan.innerHTML = `<div class="sptabs">${h.lots.map(x => `<button class="${x.k === only ? 'on' : ''}" data-a="spagonly" data-id="${x.k}" style="${x.k === only ? `color:${LOTSC[x.k]};border-color:${LOTSC[x.k]}` : ''}">${LOTN[x.k]}</button>`).join('')}</div>
+    <div class="row sb" style="margin-top:6px"><b style="font-size:20px;color:${LOTSC[only]}">${nf1.format(span)} j</b><span class="xs mut">${lot.n} · ${lot.ops.length} postes · ${Math.round(segs.reduce((a, g) => a + g.len, 0))} m</span></div>
+    <div class="stack">${parts.map(p => `<i style="flex:${Math.max(.001, p[1])};background:${p[0]}"></i>`).join('')}</div>${rows}${recs.join('')}`;
+}
+let chargeOpen = null, chargeOff = null;   // types dépliés dans la fenêtre Charge (par défaut : le goulot)
 function chargePct(v) { return isFinite(v) ? Math.round(v * 100) + ' %' : '∞'; }
 function chargeCls(v) { return v < .85 ? 'g' : (v <= 1 ? 'y' : 'r'); }
-function openCharge(keep) {   // charge de l'atelier : postes, niveaux, capacité face aux contrats
-  const sh = $('sheet'), sc = keep ? sh.scrollTop : 0;
-  const L = loadModel(), ms = S.machines, wip = S.jobs.filter(j => j.kind === 'train').length, waitL = S.jobs.filter(j => j.waitLift).length;
+function openCharge(keep, offId) {   // charge de l'atelier : postes, niveaux, capacité face aux contrats (et, si demandé, avec une offre en plus)
+  if (!keep) chargeOff = offId ? S.offers.find(o => o.id === offId) || null : null;
+  if (chargeOff && !S.offers.includes(chargeOff)) chargeOff = null;
+  const sh = $('sheet'), sc = keep ? sh.scrollTop : 0, EX = chargeOff;
+  const L = loadModel(EX), ms = S.machines, wip = trainsAll().length, waitL = S.jobs.filter(j => j.waitLift).length;
   if (!chargeOpen) chargeOpen = new Set(L.t ? [L.t] : []);
   const types = MT_ORDER.filter(t => L.by[t] != null || ms.some(m => m.t === t)).sort((x, y) => (L.by[y] || 0) - (L.by[x] || 0));
   const avg = ms.length ? ms.reduce((a, m) => a + m.lvl, 0) / ms.length : 0;
@@ -2392,18 +2837,18 @@ function openCharge(keep) {   // charge de l'atelier : postes, niveaux, capacit�
       const det = list.map((m, k) => { const dn = S.day < (m.down || 0);
         return `<div class="ckm"><span><b>n°${k + 1}</b> <span class="stars-s">${'★'.repeat(m.lvl)}<i>${'★'.repeat(3 - m.lvl)}</i></span>${dn ? ' 🔧' : ''}${m.lock ? ' 🔒' : ''}</span><span class="xs mut">occ. ${Math.round(m.util * 100)} % · file ${m.q.length}</span><button class="btn alt sm2" data-a="mview" data-id="${m.id}">📍 Voir</button></div>`; }).join('');
       const cap = capOf(t), up = list.filter(m => m.lvl < 3).sort((x, y) => x.lvl - y.lvl || y.q.length - x.q.length)[0];
-      const adm = admWait({prog: 'reg'}, MT[t].op), bc = buyCost(t), va = loadModel(null, t).by[t];
+      const adm = admWait({prog: 'reg'}, MT[t].op), bc = buyCost(t), va = loadModel(EX, t).by[t];
       const acts = (up ? `<button class="btn sm2" data-a="cup" data-id="${up.id}" data-cost="${upCost(up)}">⬆ Améliorer n°${list.indexOf(up) + 1} · ${fmt(upCost(up))}${L.by[t] != null ? `<small>→ ${chargePct(v * cap / (cap + .3))}</small>` : ''}</button>` : '')
         + `<button class="btn ${up ? 'alt ' : ''}sm2" data-a="cadd" data-id="${t}">＋ poste · ${fmt(bc)}${va != null ? `<small>→ ${chargePct(va)}</small>` : ''}</button>`;
       body = `<div class="ckd">${det}${n ? `<div class="xs mut" style="margin:4px 0 2px">Délai de lancement ≈ ${Math.round(adm)} j${list.some(m => m.lvl < 3) ? ' · un poste N2/N3 le réduit' : ''}</div>` : '<div class="xs mut">Aucun poste de ce type : tes contrats ne peuvent pas avancer.</div>'}<div class="cka">${acts}</div></div>`;
     }
     return `<div class="ckr${open ? ' on' : ''}${!n ? ' miss' : ''}"><button class="ckh" data-a="ctog" data-id="${t}"><span class="ckn"><b>${MT[t].short}</b> <span class="xs mut">×${n}</span></span><span class="bar ${c}"><i style="width:${n ? Math.min(100, isFinite(v) ? v * 100 : 100) : 100}%"></i></span><b class="ckp ${c === 'r' ? 'bad' : ''}">${n ? (L.by[t] != null ? chargePct(v) : '0 %') : '–'}</b><span class="ckc">${open ? '▾' : '▸'}</span><span class="ckl">${pills}<span class="xs mut">${st}</span></span></button>${body}</div>`;
   }).join('');
-  const msg = !L.t ? 'Pas encore de contrat : la charge se calcule à partir de tes engagements.' : (L.pct > 100 ? `<b>${MT[L.t].short}</b> ne peut pas suivre tes contrats : ajoute un poste de ce type, améliore-le, ou signe moins.` : (L.pct > 85 ? `<b>${MT[L.t].short}</b> approche de la saturation : prudence avant de signer un nouveau contrat.` : 'Ta capacité suit tes contrats. Garde un œil sur l’encours : trop de trains en même temps, et ils attendent.'));
-  openSheet('charge', `<div class="row sb"><h3>Charge atelier</h3><span class="xs mut">demande des contrats / capacité</span></div>${head}${rows}
+  const msg = EX && L.pct > 100 ? `Avec cette offre, <b>${MT[L.t].short}</b> passe à ${chargePct(L.pct / 100)} : améliore-le ou ajoute un poste avant de signer, sinon tous les trains attendront.` : !L.t ? 'Pas encore de contrat : la charge se calcule à partir de tes engagements.' : (L.pct > 100 ? `<b>${MT[L.t].short}</b> ne peut pas suivre tes contrats : ajoute un poste de ce type, améliore-le, ou signe moins.` : (L.pct > 85 ? `<b>${MT[L.t].short}</b> approche de la saturation : prudence avant de signer un nouveau contrat.` : 'Ta capacité suit tes contrats. Garde un œil sur l’encours : trop de trains en même temps, et ils attendent.'));
+  openSheet('charge', `<div class="row sb"><h3>Charge atelier</h3><span class="xs mut">${EX ? `avec l’offre ${CLIENTS[EX.client].name}` : 'demande des contrats / capacité'}</span></div>${EX ? `<div class="xs mut" style="margin-top:3px">Simulation : la charge si tu signes cette offre. Améliore le goulot, puis reviens signer.</div>` : ''}${head}${rows}
     ${waitL ? `<div class="xs ${waitL >= 3 ? 'bad' : 'mut'}" style="margin-top:6px">${waitL} train${waitL > 1 ? 's' : ''} en attente de chariot</div>` : ''}
     <div class="card" style="margin-top:10px;background:var(--card2)"><div class="row" style="gap:10px">${AVATAR(18, 'mickael')}<div class="sm">${msg}</div></div></div>
-    <div class="btns"><button class="btn alt" data-a="trains">🚂 Voir l’encours</button><button class="btn alt" data-a="closesheet">Fermer</button></div>`);
+    <div class="btns">${EX ? `<button class="btn" data-a="sign" data-id="${EX.id}">Signer l’offre</button>` : '<button class="btn alt" data-a="wip">🚂 Voir l’encours</button>'}<button class="btn alt" data-a="closesheet">Fermer</button></div>`);
   liveUpdate(sh); if (keep) sh.scrollTop = sc;
 }
 function openLoad() {
@@ -2463,22 +2908,23 @@ function openReport() {
     <div class="kv" style="margin-top:10px"><span>TAT moyen (3 mois)</span><b>${r.tat == null ? '–' : Math.round(r.tat) + ' j'} ${tr0}</b><span>Livrés ce mois</span><b>${r.del}${r.late ? ` · <span class="bad">${r.late} en retard</span>` : ''}</b>
       <span>Marge du mois</span><b>${fmt(r.rev)}</b><span>Satisfaction moyenne</span><b>${r.sat == null ? '–' : Math.round(r.sat) + ' %'}</b></div>
     ${r.objs.length ? `<div class="card" style="margin-top:10px"><b>Objectifs du mois : ${r.okN}/${r.objs.length}</b>${r.objs.map(o => `<div class="li"><span>${o.t}</span><b class="${o.ok ? 'ok' : 'bad'}">${o.ok ? '✓' : '✗'} ${o.v}</b></div>`).join('')}${r.okN ? `<div class="xs ok" style="margin-top:4px">+${r.okN} point${r.okN > 1 ? 's' : ''} d’amélioration · +${150 * r.okN} xp</div>` : ''}</div>` : ''}
-    <div class="card" style="margin-top:10px;background:var(--card2)"><div class="row" style="gap:10px">${AVATAR(18, 'andreas')}<div class="sm"><i>« ${r.line} »</i></div></div></div>
+    <div class="card" style="margin-top:10px;background:var(--card2)"><div class="row" style="gap:10px">${AVATAR(18, chief())}<div class="sm"><i>« ${r.line} »</i></div></div></div>
     <div class="btns"><button class="btn" data-a="reportok">Continuer</button></div>`);
 }
 function openRetire() {
   const team = ['mickael', 'laurent', 'arnaud', 'pascal', 'christophe', 'vincent', 'vurpi', 'oliv'];
   openSheet('retire', `<div style="text-align:center"><div style="font-size:30px">🥂</div><h3>Pot de départ d’Andréas</h3><div class="xs mut">Six mois sous les 45 jours de TAT moyen, des clients satisfaits : l’atelier est maîtrisé.</div></div>
-    <div class="card" style="margin-top:10px"><div class="row" style="gap:10px">${AVATAR(26, 'andreas')}<div class="sm"><i>« Quarante ans sous les ponts roulants… et enfin quarante-cinq jours. Le post-it peut quitter mon bureau : tu as la main. Mes tomates m’attendent, mais j’ai gardé mon badge, appelle-moi si besoin ! »</i></div></div></div>
+    <div class="card" style="margin-top:10px"><div class="row" style="gap:10px">${AVATAR(26, 'andreas')}<div class="sm"><i>« Quarante ans sous les ponts roulants… et enfin quarante-cinq jours. Le post-it peut quitter mon bureau : tu as la main. Mes tomates m’attendent, mais Mickael prendra le relais au quotidien. Le post-it, lui, reste là ! »</i></div></div></div>
     <div class="row" style="gap:4px;justify-content:center;margin-top:8px;flex-wrap:wrap">${team.map(w => AVATAR(15, w)).join('')}</div>
     <div class="xs mut" style="text-align:center;margin-top:4px">Carte signée par toute l’équipe</div>
-    <h4>Tu passes à la vitesse supérieure</h4><div class="sm">• Prime de départ : +100 k€ et +5 de satisfaction partout<br>• « Directeur de site » : aléas plus fréquents, clients plus exigeants<br>• Andréas reste joignable comme conseiller</div>
+    <h4>Tu passes à la vitesse supérieure</h4><div class="sm">• Prime de départ : +100 k€ et +5 de satisfaction partout<br>• « Directeur de site » : aléas plus fréquents et plus coûteux<br>• Mickael devient ton bras droit<br>• Prochain chapitre : agrandir le site (bientôt)</div>
     <div class="btns"><button class="btn gold" data-a="retireok">Lever son verre à Andréas</button></div>`);
 }
 function analyse(h) {   // décompose le délai d'un train livré
   const sum = {proc: 0, queue: 0, carry: 0, lift: 0, piece: 0, decision: 0, adm: 0}, st = {};
-  for (const r of h.tl) {
-    if (r.op === 'adm') { sum.adm += r.e - r.r; continue; } if (r.op === 'piece') { sum.piece += r.e - r.r; continue; } if (r.op === 'decision') { sum.decision += r.e - r.r; continue; }
+  const flat = []; for (const r of h.tl) { if (r.op === 'lots' && r.crit) flat.push(...r.crit.tl); else flat.push(r); }   // mode Réaliste : la phase « lots » se lit sur le lot le plus long
+  for (const r of flat) {
+    if (r.op === 'adm') { sum.adm += r.e - r.r; continue; } if (r.op === 'piece' || r.op === 'kit') { sum.piece += r.e - r.r; continue; } if (r.op === 'decision') { sum.decision += r.e - r.r; continue; }
     const lw = Math.max(0, r.a - r.r), cr = Math.max(0, r.q - r.a), qw = Math.max(0, r.s - r.q), pr = Math.max(0, r.e - r.s);
     sum.lift += lw; sum.carry += cr; sum.queue += qw; sum.proc += pr; st[r.op] = (st[r.op] || 0) + qw;
   }
@@ -2486,7 +2932,7 @@ function analyse(h) {   // décompose le délai d'un train livré
   const recs = [];
   if (sum.adm > 8) recs.push({c: '#8ea2c4', imp: sum.adm * 1.2, t: (S.alv || 1) >= 3 ? (tr('met') < 3 ? 'Travailler les gammes (arbre Méthodes)' : 'Améliorer les postes les plus lents') : 'Améliorer les postes (niveau 2 et 3)', d: `${dd(sum.adm)} d’attentes de lancement entre les postes (dossiers, gammes). ${(S.alv || 1) >= 3 ? 'Vincent et Christophe peuvent les réduire jusqu’à −90 %.' : 'Un poste amélioré réduit son attente ; l’arbre Méthodes arrive au niveau 3.'}`, b: (S.alv || 1) >= 3 ? 'Menu' : 'Améliorer'});
   if (worst && worst[1] > 4 && OP2MT[worst[0]]) { const t = OP2MT[worst[0]], m = S.machines.find(x => x.t === t); recs.push({c: '#d64545', imp: worst[1], t: `Ajouter un 2e poste « ${MT[t].short} »`, d: `Plus longue attente (${dd(worst[1])}). Ou améliore-le : +30 % de cadence par niveau.`, b: fmt(buyCost(t)) }); }
-  if (sum.lift > 3) recs.push({c: '#e8a317', imp: sum.lift, t: 'Acheter un chariot élévateur', d: `Le train a attendu un chariot ${dd(sum.lift)} au total.`, b: fmt(liftCost())});
+  if (sum.lift > 3) recs.push({c: '#e8a317', imp: sum.lift, t: S.mode === 'realiste' ? 'Acheter un chariot à lots' : 'Acheter un chariot élévateur', d: `${S.mode === 'realiste' ? 'Le lot le plus long' : 'Le train'} a attendu un chariot ${dd(sum.lift)} au total.`, b: fmt(liftCost())});
   if (longest && longest.d > 25) recs.push({c: '#1f62b5', imp: longest.d / 60, t: `Rapprocher ${longest.from} et ${longest.to}`, d: `${longest.d} m pour ce trajet : consigne un poste puis déplace-le.`, b: 'Déplacer'});
   if (sum.decision > 4) recs.push({c: '#7b5cd6', imp: sum.decision, t: 'Décider plus vite au contrôle', d: `Le train a attendu ta décision ${dd(sum.decision)}.`, b: '—'});
   if (sum.piece > 5) recs.push({c: '#1e9e6a', imp: sum.piece * .7, t: (S.alv || 1) >= 3 && tr('app') < 3 ? 'Raccourcir les délais pièces (arbre Appro)' : 'Garder des rotables en stock', d: `${dd(sum.piece)} d’attente de pièce. Arnaud peut réduire le délai ; un rotable permet l’échange standard.`, b: 'Stock'});
@@ -2495,19 +2941,24 @@ function analyse(h) {   // décompose le délai d'un train livré
 }
 function openReportH(hid) {
   const h = S.history.find(x => x.id === +hid); if (!h) return;
-  const A = analyse(h), s = A.sum, parts = [['Réalisation', s.proc, '#1e9e6a'], ['Attente lancement', s.adm, '#8ea2c4'], ['Attente poste', s.queue, '#e8a317'], ['Transport', s.carry + s.lift, '#1f62b5'], ['Pièce / décision', s.piece + s.decision, '#8b5cd6']], tot = Math.max(.01, parts.reduce((a, p) => a + p[1], 0));
+  const A = analyse(h), s = A.sum, parts = [['Réalisation', s.proc, '#1e9e6a'], ['Attente lancement', s.adm, '#8ea2c4'], ['Attente poste', s.queue, '#e8a317'], ['Attente chariot', s.lift, '#7fb0e6'], ['Transport', s.carry, '#1f62b5'], ['Pièce, kit, décision', s.piece + s.decision, '#8b5cd6']], tot = Math.max(.01, parts.reduce((a, p) => a + p[1], 0));
   const span = Math.max(.5, h.done - h.created), X = d => ((d - h.created) / span * 100).toFixed(2) + '%', W = (a, b) => Math.max(.6, (b - a) / span * 100).toFixed(2) + '%';
-  let pend = null; const rows = h.tl.map(r => { if (r.op === 'adm') { pend = r; return ''; } const ad = pend && pend.f === r.op ? pend : null; pend = null;
-    const nm = (r.op === 'piece' ? 'Attente pièce' : (r.op === 'decision' ? 'Décision CND' : OPN[r.op])), hot = A.worst && r.op === A.worst[0] && A.worst[1] > 4;
-    const bars = (ad ? `<i style="left:${X(ad.r)};width:${W(ad.r, ad.e)};background:#8ea2c4"></i>` : '') + ((r.op === 'piece' || r.op === 'decision') ? `<i style="left:${X(r.r)};width:${W(r.r, r.e)};background:#8b5cd6"></i>`
+  let pend = null; const lotTag = {};
+  const rowsSrc = []; for (const r of h.tl) { if (r.op === 'lots' && r.crit) { rowsSrc.push({op: '_lots', lot: r.crit.lot, r: r.r, e: r.e}); for (const x of r.crit.tl) rowsSrc.push(Object.assign({sub: true}, x)); } else rowsSrc.push(r); }
+  const rows = rowsSrc.map(r => { if (r.op === '_lots') return `<div class="gr"><span class="xs mut"><b>Lots</b> · le plus long : ${r.lot.toLowerCase()}</span><div class="gb"><i style="left:${X(r.r)};width:${W(r.r, r.e)};background:rgba(127,176,230,.25)"></i></div></div>`;
+    if (r.op === 'adm') { pend = r; return ''; } const ad = pend && pend.f === r.op ? pend : null; pend = null;
+    const nm = (r.op === 'piece' ? 'Attente pièce' : (r.op === 'decision' ? 'Décision CND' : (r.op === 'kit' ? 'Kit composants' : (r.op === 'kitr' ? '→ Kitting' : OPN[r.op])))), hot = A.worst && r.op === A.worst[0] && A.worst[1] > 4;
+    const bars = (ad ? `<i style="left:${X(ad.r)};width:${W(ad.r, ad.e)};background:#8ea2c4"></i>` : '') + ((r.op === 'piece' || r.op === 'decision' || r.op === 'kit') ? `<i style="left:${X(r.r)};width:${W(r.r, r.e)};background:#8b5cd6"></i>`
       : `<i style="left:${X(r.r)};width:${W(r.r, r.a)};background:#7fb0e6"></i><i style="left:${X(r.a)};width:${W(r.a, r.q)};background:#1f62b5"></i><i style="left:${X(r.q)};width:${W(r.q, r.s)};background:#e8a317"></i><i style="left:${X(r.s)};width:${W(r.s, r.e)};background:#1e9e6a"></i>`);
-    return `<div class="gr"><span class="${hot ? 'bad' : ''}" style="${hot ? 'font-weight:800' : ''}">${nm}</span><div class="gb">${bars}</div></div>`; }).join('');
+    return `<div class="gr"><span class="${hot ? 'bad' : ''}" style="${hot ? 'font-weight:800' : ''}${r.sub ? ';padding-left:10px' : ''}">${r.sub ? '↳ ' : ''}${nm}</span><div class="gb">${bars}</div></div>`; }).join('');
   const late = h.done - h.deadline;
   openSheet('rep', `<div class="row sb"><h3>Rapport de révision</h3><span class="tag ${h.late ? 't-aog' : 't-ok'}">${h.late ? 'En retard' : 'À l’heure'}</span></div>
     <div class="xs mut">WO-${h.wo} · ${h.client ? CLIENTS[h.client].name : 'Stock'} · ${PROGS[h.prog].name}</div>
+    ${h.tuto ? `<div class="card" style="margin-top:8px;border-left:3px solid var(--acc)"><div class="xs"><b>🎓 Train du tutoriel</b> : la fissure était imposée pour la démonstration, et ses délais ont été raccourcis (pièce neuve, opérations). Les trains suivants suivent les règles normales.</div></div>` : ''}
     <div class="card" style="margin-top:8px"><div class="xs mut">Délai total (TAT)</div><div class="row sb" style="align-items:baseline"><b style="font-size:24px">${nf1.format(A.tat)} j</b><span class="sm ${h.late ? 'bad' : 'ok'}" style="font-weight:700">sur ${h.tat} j · ${h.late ? 'retard de ' + dd(late) : 'avance de ' + dd(-late)}</span></div>
       <div class="stack">${parts.map(p => `<i style="flex:${Math.max(.001, p[1])};background:${p[2]}"></i>`).join('')}</div>
       <div class="leg">${parts.map(p => `<span><i style="background:${p[2]}"></i>${p[0]} · <b>${nf1.format(p[1])} j</b> (${Math.round(p[1] / tot * 100)} %)</span>`).join('')}</div></div>
+    ${lotsCard(h)}
     <div class="card"><b>Parcours poste par poste</b><div class="gantt">${rows}</div><div class="xs mut" style="margin-top:6px">Gris : attente de lancement (dossier, gamme) · bleu clair : attente chariot · bleu : transport · orange : attente devant le poste · vert : réalisation · violet : pièce ou décision</div></div>
     <div class="card"><b>Transport</b><div class="kv" style="margin-top:6px"><span>Trajets</span><b>${h.trips.length}</b><span>Distance</span><b>${h.dist} m</b><span>Temps roulé</span><b>${dd(s.carry)}</b><span>Attente chariot</span><b>${dd(s.lift)}</b></div>
       ${A.longest ? `<div class="xs" style="margin-top:6px;color:#1f62b5;font-weight:700">Trajet le plus long : ${A.longest.from} → ${A.longest.to} (${A.longest.d} m)</div>` : ''}</div>
@@ -2533,10 +2984,10 @@ function openDeliver(hid) {   // le moment de récompense : étoiles, série, sa
     <div class="btns"><button class="btn alt" data-a="report" data-id="${h.id}">Voir le rapport</button><button class="btn" data-a="delivok">Continuer ▸</button></div>`);
 }
 function openTrains() {   // liste de suivi : les trains les plus en risque d'abord
-  const L = S.jobs.filter(j => j.kind === 'train').map(j => ({j, st: jstat(j), rk: jRisk(j)})).sort((a, b) => (a.rk ? a.rk.margin : 999) - (b.rk ? b.rk.margin : 999));
+  const L = trainsAll().map(j => ({j, st: jstat(j), rk: jRisk(j)})).sort((a, b) => (a.rk ? a.rk.margin : 999) - (b.rk ? b.rk.margin : 999));
   openSheet('trains', `<div class="row sb"><h3>🚂 Trains en atelier</h3><span class="xs mut">${L.length} train${L.length > 1 ? 's' : ''}</span></div><div class="xs mut" style="margin:2px 0 6px">Classés par marge sur l’échéance. Touche un train pour le suivre.</div>` +
     (L.map(({j, st, rk}) => { const done = (j.tl || []).filter(r => OPN[r.op] && r.op !== 'lib').length, tot = done + j.ops.length;
-      return `<div class="trow" data-a="train" data-id="${j.id}"><i style="background:${ucol(j)}"></i><div class="tc"><b>${jcode(j)}</b><span class="xs mut">${PROGS[j.prog].name}</span></div><div class="ts"><span style="color:${st.c}">${st.ic} ${st.t}</span><span class="xs mut">étape ${Math.min(tot, done + 1)}/${tot}${st.s != null ? ` · depuis ${Math.max(0, Math.round(S.day - st.s))} j` : ''}</span></div><b class="${!rk ? 'mut' : (rk.margin < 0 ? 'badc' : (rk.margin < 15 ? 'wc' : 'okc'))}">${!rk ? 'stock' : (rk.margin >= 0 ? '+' : '−') + Math.abs(Math.round(rk.margin)) + ' j'}</b></div>`; }).join('') || '<div class="card sm mut">Aucun train dans l’atelier pour l’instant.</div>') +
+      return `<div class="trow" data-a="${j.lots ? 'kitv' : 'train'}" data-id="${j.lots ? j.wo : j.id}"><i style="background:${ucol(j)}"></i><div class="tc"><b>${jcode(j)}</b><span class="xs mut">${PROGS[j.prog].name}</span></div><div class="ts"><span style="color:${st.c}">${st.ic} ${st.t}</span><span class="xs mut">étape ${Math.min(tot, done + 1)}/${tot}${st.s != null ? ` · depuis ${Math.max(0, Math.round(S.day - st.s))} j` : ''}</span></div><b class="${!rk ? 'mut' : (rk.margin < 0 ? 'badc' : (rk.margin < 15 ? 'wc' : 'okc'))}">${!rk ? 'stock' : (rk.margin >= 0 ? '+' : '−') + Math.abs(Math.round(rk.margin)) + ' j'}</b></div>`; }).join('') || '<div class="card sm mut">Aucun train dans l’atelier pour l’instant.</div>') +
     '<div class="btns"><button class="btn alt" data-a="closesheet">Fermer</button></div>');
 }
 function trainActions(j) {   // actions possibles sur un train bloqué ou en retard
@@ -2548,11 +2999,11 @@ function trainActions(j) {   // actions possibles sur un train bloqué ou en ret
     else if (o) A.push({id: 'none', who: 'arnaud', t: 'Échange standard impossible', s: `Aucun rotable ${PROGS[j.prog].name} en stock.`, cost: 0, off: true});
   }
   if (j.state === 'wait' && j.waitKind === 'adm') { const rem = Math.max(0, j.waitUntil - S.day); if (rem > 3 && !j.fastL) A.push({id: 'lanc', who: 'vincent', t: 'Lancement prioritaire', s: `Le dossier passe en priorité : ${Math.ceil(rem)} j → ${Math.ceil(rem * .25)} j.`, cost: Math.round(1 + rem * .2)}); }
-  if (j.state === 'queue' && !j.prio && m && m.q.indexOf(j.id) > 0) A.push({id: 'prio', who: 'andreas', t: 'Passer en tête de file', s: `Gratuit, mais les ${m.q.indexOf(j.id)} train(s) devant attendront plus longtemps.`, cost: 0});
+  if (j.state === 'queue' && !j.prio && m && m.q.indexOf(j.id) > 0) A.push({id: 'prio', who: chief(), t: 'Passer en tête de file', s: `Gratuit, mais les ${m.q.indexOf(j.id)} train(s) devant attendront plus longtemps.`, cost: 0});
   if (j.state === 'decide') A.push({id: 'dec', who: 'pascal', t: 'Décider maintenant', s: 'Le contrôle CND attend ta décision.', cost: 0});
-  if (j.missing) A.push({id: 'build', who: 'andreas', t: `Construire : ${MT[OP2MT[j.missing]].short}`, s: 'Aucun poste disponible pour l’opération suivante.', cost: 0});
-  if (j.waitLift) A.push({id: 'lift', who: 'andreas', t: 'Acheter un chariot élévateur', s: 'Le train attend qu’un chariot se libère.', cost: liftCost()});
-  if (m && S.day < (m.down || 0)) A.push({id: 'repair', who: 'andreas', t: `Réparation express · ${MT[m.t].short}`, s: `Le poste est en panne encore ${Math.ceil(m.down - S.day)} j.`, cost: Math.round(MT[m.t].cost * .4)});
+  if (j.missing) A.push({id: 'build', who: chief(), t: `Construire : ${MT[OP2MT[j.missing]].short}`, s: 'Aucun poste disponible pour l’opération suivante.', cost: 0});
+  if (j.waitLift) A.push({id: 'lift', who: chief(), t: S.mode === 'realiste' ? 'Acheter un chariot à lots' : 'Acheter un chariot élévateur', s: S.mode === 'realiste' ? 'Des lots attendent qu’un chariot se libère.' : 'Le train attend qu’un chariot se libère.', cost: liftCost()});
+  if (m && S.day < (m.down || 0)) A.push({id: 'repair', who: chief(), t: `Réparation express · ${MT[m.t].short}`, s: `Le poste est en panne encore ${Math.ceil(m.down - S.day)} j.`, cost: Math.round(MT[m.t].cost * .4)});
   return A;
 }
 function diagFor(kind, op) {   // situation isolée ou problème récurrent ? (10 derniers trains livrés)
@@ -2587,7 +3038,7 @@ function openTrain(id) {   // fiche d'un train : où il en est, prévision, acti
     <div class="btns"><button class="btn" data-a="tfollow" data-id="${j.id}">🎥 Suivre ce train</button></div>`);
   liveUpdate($('sheet'));
 }
-const VERSION = '3.3', VER_KEY = 'gearline-mro-ver', OLD_KEYS = ['gearline-mro-v3a', 'gearline-mro-v3', 'gearline-mro-v2'];
+const VERSION = '3.4', VER_KEY = 'gearline-mro-ver', OLD_KEYS = ['gearline-mro-v3a', 'gearline-mro-v3', 'gearline-mro-v2'];
 function checkVersion() {   // première ouverture d'une nouvelle version : on explique ce qui change
   let seen = null, old = false; try { seen = localStorage.getItem(VER_KEY); old = OLD_KEYS.some(k => localStorage.getItem(k)); localStorage.setItem(VER_KEY, VERSION); } catch (e) {}
   if (seen === VERSION) return;
@@ -2595,7 +3046,12 @@ function checkVersion() {   // première ouverture d'une nouvelle version : on e
   if (old) try { for (const k of OLD_KEYS) localStorage.removeItem(k); } catch (e) {}
 }
 function openNews(fromOld) {
-  const L = [['🆕', 'Nouveau en 3.3', 'Vitesse ×½ pour souffler, tuile « Charge atelier » en haut, détaillée par poste et niveau, avec zoom direct sur un poste (la satisfaction est dans Contrats), files réparties automatiquement quand tu ajoutes un poste, notifications plus calmes (réglable dans Menu).'],
+  const L = [['🧩', 'Mode Réaliste (bêta)', 'Au démontage, le train devient 5 lots (tige, caisson, axes, supports, pièces simples), chacun avec son parcours, puis ils se retrouvent au kitting avec un kit de composants du magasin. Choix dans Menu ▸ Mode de jeu : chaque mode a sa propre sauvegarde.'],
+    ['⏩', 'Nouvelles vitesses', '×1 = vitesse réelle des chariots (pour observer), puis ×4, ×8 (l’ancien ×1) et ×16. Ton ancien ×4 devient ×16.'],
+    ['🎓', 'Démarrage plus doux', 'Le tutoriel suit le train à la caméra (camion, chariot, contrôle). Ensuite, des chapitres courts arrivent au bon moment : les allées, l’encours, la charge.'],
+    ['🚂', 'Encours conseillé', 'La pastille 🚂 indique combien de trains ton atelier peut porter sereinement, en vert, orange ou rouge. Touche-la pour comprendre et agir.'],
+    ['📊', 'Rapports plus justes', 'Nouvelle catégorie « attente chariot », et en Réaliste l’analyse spaghetti du vrai trajet de chaque lot.'],
+    ['🥂', 'Et après Andréas…', 'Son départ a désormais sa petite scène. Une surprise attend aussi les curieux en mode Réaliste.'],
     ['🤝', 'Contrats clients', 'Les compagnies signent des contrats qui lancent leurs commandes toutes seules, plus quelques commandes ponctuelles. Fini le clic à répétition : tu choisis tes engagements selon la charge de l’atelier.'],
     ['⭐', 'Étoiles, séries et satisfaction', 'Chaque train livré est noté sur 3 étoiles (délai, coût, qualité). Les livraisons à l’heure d’affilée augmentent tes gains. Chaque client a sa jauge de satisfaction.'],
     ['⏱', 'Le TAT au cœur du jeu', 'Un train reste d’abord près de 200 jours chez nous, surtout à attendre. À toi de descendre vers 45 jours. Les paliers suivent ta performance… et Andréas observe.'],
@@ -2606,7 +3062,7 @@ function openNews(fromOld) {
   openSheet('news', `<div style="text-align:center"><div style="font-size:28px">🛬</div><h3>${fromOld ? 'Nouvelle version de GearLine MRO' : 'Quoi de neuf ?'}</h3><div class="xs mut">Version ${VERSION}</div></div>
     ${fromOld ? '<div class="card" style="margin-top:10px;border-color:#f3b23f"><b class="sm">Ta partie repart de zéro</b><div class="xs mut" style="margin-top:3px">Le jeu a beaucoup changé (temps, contrats, progression) : l’ancienne sauvegarde n’est pas compatible. Le tutoriel te présente les nouveautés en quelques minutes.</div></div>' : ''}
     ${L.map(([i, t, d]) => `<div class="row" style="gap:10px;align-items:flex-start;margin-top:10px"><div style="font-size:20px;width:26px;text-align:center">${i}</div><div><b class="sm">${t}</b><div class="xs mut" style="margin-top:2px;line-height:1.4">${d}</div></div></div>`).join('')}
-    <div class="card" style="margin-top:12px;background:var(--card2)"><b class="sm">Conseil de rythme</b><div class="xs mut" style="margin-top:3px">1 jour d’atelier = 3 secondes. Après le tutoriel, passe en ×4 : les livraisons régulières arrivent après environ 4 mois de jeu.</div></div>
+    <div class="card" style="margin-top:12px;background:var(--card2)"><b class="sm">Conseil de rythme</b><div class="xs mut" style="margin-top:3px">En ×1, les chariots roulent à vitesse réelle (1 jour = 24 s) : idéal pour observer. En ×8, 1 jour = 3 s ; en ×16, les mois défilent pour attendre les livraisons.</div></div>
     <div class="btns"><button class="btn" data-a="closesheet">C’est parti !</button></div>`);
 }
 function sendFeedback() {   // résumé de partie à coller dans un message, avec les remarques du testeur
@@ -2619,13 +3075,13 @@ function openTat() {   // détail du TAT moyen et des paliers
   openSheet('tat', `<div class="row sb"><h3>TAT moyen</h3><b style="font-size:20px">${a == null ? '–' : Math.round(a) + ' j'}</b></div>${ribbonHtml(true)}
     <div class="card">${PALIERS.map((p, i) => `<div class="li"><span>${i <= pal && a != null ? '✅' : (i <= (S.palBest || 0) ? '☑️' : '⬜')} ${palName(i)}${i <= (S.palBest || 0) && i > pal ? ' <span class="xs mut">(déjà atteint)</span>' : ''}</span><b>${i === 3 && (S.palBest || 0) < 2 ? '?' : (i ? '≤ ' : '') + p.v + ' j'}</b></div>`).join('')}</div>
     <div class="xs mut" style="margin-bottom:8px">Le palier suit ta performance : il peut redescendre. Les déblocages déjà obtenus restent acquis.</div>
-    <div class="card" style="background:var(--card2)"><div class="row" style="gap:10px">${AVATAR(20, 'andreas')}<div class="sm"><i>« ${pal >= 3 ? 'Quarante-cinq jours… Tiens-les, et je pourrai enfin partir tranquille.' : (pal >= 2 ? 'Tu as vu le post-it sur mon bureau ? Il attend quelqu’un.' : (pal >= 1 ? 'On avance. Les attentes entre les postes, c’est là que tout se joue.' : 'Un train passe encore beaucoup de temps à attendre chez nous. Les rapports de Mickael t’aideront.'))} »</i></div></div></div>
+    <div class="card" style="background:var(--card2)"><div class="row" style="gap:10px">${AVATAR(20, chief())}<div class="sm"><i>« ${S.retired ? (pal >= 2 ? 'Le post-it est toujours sur son bureau. On le garde, il porte bonheur.' : 'Andréas nous a laissé un atelier sous les quarante-cinq jours. À nous de le tenir.') : pal >= 3 ? 'Quarante-cinq jours… Tiens-les, et je pourrai enfin partir tranquille.' : (pal >= 2 ? 'Tu as vu le post-it sur mon bureau ? Il attend quelqu’un.' : (pal >= 1 ? 'On avance. Les attentes entre les postes, c’est là que tout se joue.' : 'Un train passe encore beaucoup de temps à attendre chez nous. Les rapports de Mickael t’aideront.'))} »</i></div></div></div>
     <div class="xs mut">Moyenne glissante sur 3 mois des trains livrés aux clients (${tatCount()} train${tatCount() > 1 ? 's' : ''}).</div>
     <div class="btns"><button class="btn alt" data-a="closesheet">Fermer</button></div>`);
 }
 function onDeliver(j) {
   if (!j || !j.hist) return; const h = S.history.find(x => x.id === j.hist); if (!h) return;
-  toast(`📦 Train livré · ${h.client ? CLIENTS[h.client].name : ''} · ${'★'.repeat(h.ns || 0)}${'☆'.repeat(3 - (h.ns || 0))} · +${fmt(h.pay)}${h.late ? ' (retard)' : ''}${h.streak > 1 && (S.alv || 1) >= 2 ? ` · 🔥${h.streak}` : ''}`, h.late ? 'badt' : 'good', h.id);
+  toast(`📦 Train livré · ${h.client ? CLIENTS[h.client].name : ''} · ${'★'.repeat(h.ns || 0)}${'☆'.repeat(3 - (h.ns || 0))} · ${h.pay >= 0 ? "+" : ""}${fmt(h.pay)}${h.late ? ' (retard)' : ''}${h.streak > 1 && (S.alv || 1) >= 2 ? ` · 🔥${h.streak}` : ''}`, h.late ? 'badt' : 'good', h.id);
   const mode = (S.opts || {}).pause || 'auto', n = S.history.length;
   if (S.event || S.report || S.retirePending) return;
   if (mode === 'always' || (mode === 'auto' && (n <= 5 || h.type === 'aog' || h.ns === 3))) { S.prevSpeed = S.speed || S.prevSpeed || 1; setSpeed(0); openDeliver(h.id); }
@@ -2633,19 +3089,22 @@ function onDeliver(j) {
 function openJournal() {
   S.unread = 0;
   openSheet('journal', `<div class="row sb"><h3>Journal de l’atelier</h3><span class="xs mut">${S.log.length} notifications</span></div>
-    <div class="journal">${S.log.map(e => `<div class="je ${e.k}"><span class="xs mut">J${Math.floor(e.d) + 1}</span><span class="sm">${e.t}</span>${e.ref ? `<button class="btn alt" data-a="report" data-id="${e.ref}">Rapport</button>` : ''}</div>`).join('') || '<div class="sm mut">Rien pour l’instant.</div>'}</div>
+    <div class="journal">${S.log.map(e => `<div class="je ${e.k}"><span class="xs mut">J${Math.floor(e.d) + 1}</span><span class="sm">${e.t}</span>${e.ref ? (e.ref === 'store' ? `<button class="btn alt" data-a="store">Magasin</button>` : `<button class="btn alt" data-a="report" data-id="${e.ref}">Rapport</button>`) : ''}</div>`).join('') || '<div class="sm mut">Rien pour l’instant.</div>'}</div>
     <div class="btns"><button class="btn alt" data-a="closesheet">Fermer</button></div>`);
 }
 function openMachine(id) { openSheet('machine:' + id, machineHtml(id)); sheetSig = ''; liveUpdate($('sheet')); const m = M(id); if (m) zoomToMachine(m); }
+function openDecFocus(jid) {   // ouvre la décision CND et montre le poste où le défaut a été trouvé
+  const j = J(jid); if (!j) return; if (tab !== 'usine') setTab('usine'); openDecision(jid); const m = M(j.lastMid) || S.machines.find(x => x.t === 'cnd'); if (m) zoomToMachine(m);
+}
 function openDecision(jid) {
   const j = J(jid); if (!j) return;
-  const p = PROGS[j.prog], cost = 3 + p.size * 5, wait = partLead(), can = (S.stock[j.prog] || 0) > 0 && j.oid;
+  const p = PROGS[j.prog], cost = 3 + p.size * 5, wait = partLead() / (j.tutoJob ? 6 : (j.fast ? 3 : 1)), can = (S.stock[j.prog] || 0) > 0 && j.oid;
   openSheet('decision', `<div class="row sb"><h3>Résultat du contrôle CND</h3><span class="tag t-aog">Décision</span></div>
     <div class="sm mut" style="margin-top:3px">${j.client ? CLIENTS[j.client].name + ' · ' : ''}${p.name}</div>
     <div class="row" style="gap:10px;margin-top:8px">${AVATAR(22, 'pascal')}<div class="sm"><b>Pascal</b>, contrôleur CND · « J’ai trouvé des défauts au ressuage, regarde le rapport. »</div></div>
     <ul class="chk">${j.disc.map(x => `<li><span>${x.startsWith('Fissure') ? '🔴' : '🟠'} ${x}</span></li>`).join('')}</ul>
     <div class="sm" style="margin-top:6px">La contrefiche fissurée doit être remplacée. Les autres défauts ajoutent des opérations à la gamme.</div>
-    <div class="card" style="margin-top:10px"><b>Commander une pièce neuve</b><div class="xs mut">${fmt(cost)} · le train attend ${Math.ceil(j.fast ? wait / 3 : wait)} jours la pièce</div><div class="btns"><button class="btn" data-a="decide" data-id="${jid}" data-c="new">Commander la pièce</button></div></div>
+    <div class="card" style="margin-top:10px"><b>Commander une pièce neuve</b><div class="xs mut">${fmt(cost)} · le train attend ${Math.ceil(wait)} jours la pièce</div><div class="btns"><button class="btn" data-a="decide" data-id="${jid}" data-c="new">Commander la pièce</button></div></div>
     <div class="card"><b>Échange standard</b><div class="xs mut">Le client reçoit tout de suite un train du stock (marge −10 %, satisfaction +2). Ce train-ci rejoindra le stock après révision. Stock : ${S.stock[j.prog] || 0}.</div><div class="btns"><button class="btn alt" data-a="decide" data-id="${jid}" data-c="exch" ${can ? '' : 'disabled'}>Faire un échange standard</button></div></div>
     <div class="btns"><button class="btn alt" data-a="closesheet">Décider plus tard</button></div>`);
 }
@@ -2690,9 +3149,24 @@ const ACT = {
     snd('click'); openTrain(j.id); },
   closepanel: () => setTab('usine'),
   closesheet: () => { if (sheetKind === 'train') followId = null; closeSheet(); selected = null; },
-  speed: id => { setSpeed(+id); snd('click'); emit('speed', +id); },
+  speed: id => { setSpeed(+id); snd('click'); emit('speed', +id); if (!S.tuto.done && S.tuto.step >= 3) tdHold = performance.now() + 20000; },
   notif: id => { S.opts.notif = id; panelSig = ''; snd('click'); },
   charge: () => { chargeOpen = null; openCharge(); },
+  spag: id => { const h = S.history.find(x => x.id === +id); if (!h) return 'keep'; closeSheet(); if (tab !== 'usine') setTab('usine'); enterBuild(); spagV = {hid: h.id, only: null, lod: PLAN.lod}; PLAN.lod = 'moy'; document.body.classList.add('spagview'); spagFit(h); spagUI(); planSig = ''; planRefresh(); return 'keep'; },
+  spagonly: k => { if (!spagV) return 'keep'; spagV.only = spagV.only === k ? null : k; spagUI(); return 'keep'; },
+  spagback: () => { const hid = spagV && spagV.hid; if (spagV) PLAN.lod = spagV.lod || 'auto'; spagV = null; document.body.classList.remove('spagview'); spagUI(); exitBuild(); if (hid != null) setTimeout(() => openReportH(hid), 60); return 'keep'; },
+  kitv: wo => { openKit(+wo); return 'keep'; },
+  lotview: id => { const p = J(+id); if (!p) return 'keep'; closeSheet(); if (tab !== 'usine') setTab('usine'); focusOn(p.px / T - 1.5, p.py / T - 1.5, .5, 1.6); return 'keep'; },
+  store: () => { openStore(); return 'keep'; },
+  sord: k => { const st = storeS(), c = famCost(k, st.qty); if (S.money < c) return 'keep'; storeOrder(k, st.qty, false); snd('cash'); openStore(); return 'keep'; },
+  sordx: k => { const st = storeS(), c = famCost(k, st.qty, true); if (S.money < c) return 'keep'; storeOrder(k, st.qty, true); snd('cash'); openStore(); return 'keep'; },
+  sauto: () => { const st = storeS(); st.auto = !st.auto; openStore(); return 'keep'; },
+  setmode: m => {   // chaque mode a sa sauvegarde : on range la partie en cours et on reprend (ou commence) celle de l'autre mode
+    if (S.mode === m || !['arcade', 'realiste'].includes(m)) return 'keep';
+    const keep = {opts: S.opts, sound: S.sound}; save();
+    const had = load(m); if (!had) { S = newState(m); S.opts = keep.opts; S.sound = keep.sound; }
+    applyTheme(); setSpeed(0); save(); setTab('usine'); closeSheet(); centerCam(); renderTuto(); panelSig = ''; progSig = '';
+    toast(had ? `↩ Partie ${m === 'realiste' ? 'Réaliste' : 'Arcade'} reprise (jour ${Math.floor(S.day) + 1})` : (m === 'realiste' ? '🧩 Nouvelle partie Réaliste : le train est démonté en 5 lots, puis remonté avec un kit de composants' : '🚂 Nouvelle partie Arcade : le train circule entier'), 'good'); return 'keep'; },
   ctog: t => { if (chargeOpen.has(t)) chargeOpen.delete(t); else chargeOpen.add(t); snd('click'); openCharge(true); return 'keep'; },
   mview: id => { const m = M(+id); if (!m) return 'keep'; closeSheet(); if (tab !== 'usine') setTab('usine'); selected = m.id; openMachine(m.id); snd('click'); return 'keep'; },
   cup: id => { const m = M(+id); if (!m) return 'keep'; const c = upCost(m); if (m.lvl >= 3 || S.money < c) return 'keep'; S.money -= c; m.lvl++; snd('place'); toast(`⬆ ${MT[m.t].short} passé niveau ${m.lvl}`); openCharge(true); return 'keep'; },
@@ -2709,10 +3183,11 @@ const ACT = {
   pausemode: id => { S.opts.pause = id; panelSig = ''; snd('click'); },
   evchoice: id => { resolveEvent(id); closeSheet(); if (!S.report && !S.retirePending) setSpeed(S.prevSpeed || 1); },
   reportok: () => { S.report = null; closeSheet(); if (S.retirePending) openRetire(); else setSpeed(S.prevSpeed || 1); },
-  retireok: () => { retire(); closeSheet(); snd('cash'); toast('🥂 Andréas part à la retraite : tu passes Directeur de site !', 'good'); setSpeed(S.prevSpeed || 1); },
+  retireok: () => { retire(); closeSheet(); snd('cash'); outroStart(() => { toast('🥂 Andréas part à la retraite : tu passes Directeur de site !', 'good'); setSpeed(S.prevSpeed || 1); }); },
+  skipcine: () => { outroEnd(); return 'keep'; },
   events: id => { S.opts.events = id === 'on'; panelSig = ''; snd('click'); },
-  opendec: id => openDecision(+id),
-  decide: (id, el) => decide(+id, el.dataset.c),
+  opendec: id => { openDecFocus(+id); return 'keep'; },
+  decide: (id, el) => { decide(+id, el.dataset.c); if (S.decisions.length) setTimeout(() => openDecFocus(S.decisions[0]), 250); },
   buystock: k => { const c = Math.round(PROGS[k].price * .8); if (S.money < c) return; S.money -= c; S.stock[k] = (S.stock[k] || 0) + 1; snd('cash'); toast(`🔁 Rotable acheté : ${PROGS[k].name} (${S.stock[k]} en stock)`); if (tab === 'contrats') panelSig = ''; else openStock(); },
   audit: k => startAudit(k),
   mrepair: id => { const m = M(+id); if (!m) return; const c = Math.round(MT[m.t].cost * .4); if (S.money < c) return; S.money -= c; m.down = S.day + 3; m.slow = 0; toast(`🔧 ${MT[m.t].name} : réparation express, reprise sous 3 jours`, 'good'); sheetSig = ''; },
@@ -2721,11 +3196,14 @@ const ACT = {
   lock: id => { const m = M(+id); if (!m) return; m.lock = !m.lock; toast(m.lock ? `🔒 ${MT[m.t].name} consigné : il termine sa file puis s’arrête` : `🔓 ${MT[m.t].name} remis en service`); if (sheetKind && sheetKind.startsWith('machine:')) { sheetSig = ''; } },
   move: id => { closeSheet(); enterBuild(); const d = plan && plan.ms.find(x => x.id === +id); if (d) { planSel = d.id; focusDraft(d); planRefresh(); } return 'keep'; },
   gooffers: () => { ctab = 'off'; setTab('contrats'); },
-  alerts: () => {
+  alerts: () => {   // une seule alerte « décision CND » : on ouvre directement la décision ; sinon une liste d'alertes avec leur action
     if (S.event) { openEvent(); return; } if (S.report) { openReport(); return; }
-    const miss = [...new Set(S.jobs.filter(j => j.missing).map(j => j.missing))];
-    const lines = [...miss.map(o => S.machines.some(m => m.t === OP2MT[o]) ? `• « ${MT[OP2MT[o]].name} » inutilisable : consigné ou non desservi par une allée.` : `• Aucun poste « ${MT[OP2MT[o]].name} » : construis-en un ${ZNAME[MT[OP2MT[o]].z[0]]}.`), ...(S.decisions.length ? [`• ${S.decisions.length} décision(s) en attente au contrôle (onglet Contrats).`] : []), ...(S.jobs.filter(j => j.waitLift).length >= 3 ? ['• Transport saturé : des trains attendent un chariot. Achète un chariot élévateur dans Construire.'] : [])];
-    openInfo('Alertes', lines.join('<br>') || 'Aucune alerte.');
+    const miss = [...new Set(S.jobs.filter(j => j.missing).map(j => j.missing))], liftSat = S.jobs.filter(j => j.waitLift).length >= 3;
+    if (S.decisions.length && !miss.length && !liftSat) { openDecFocus(S.decisions[0]); return 'keep'; }
+    const rows = [...S.decisions.map(id => { const j = J(id); return j ? `<div class="alr"><span>🔍 Décision CND · <b>${jcode(j)}</b> ${PROGS[j.prog].name}${j.kind === 'part' ? ' · ' + lotOf(j).n.toLowerCase() : ''}</span><button class="btn sm2" data-a="opendec" data-id="${id}">Décider</button></div>` : ''; }),
+      ...miss.map(o => S.machines.some(m => m.t === OP2MT[o]) ? `<div class="alr"><span>⛔ « ${MT[OP2MT[o]].name} » inutilisable : consigné ou non desservi par une allée.</span><button class="btn alt sm2" data-a="build">Plan</button></div>` : `<div class="alr"><span>⛔ Aucun poste « ${MT[OP2MT[o]].name} » : construis-en un ${ZNAME[MT[OP2MT[o]].z[0]]}.</span><button class="btn sm2" data-a="build">Construire</button></div>`),
+      ...(liftSat ? [`<div class="alr"><span>🚜 Transport saturé : des trains attendent un chariot.</span><button class="btn sm2" data-a="buylift" data-cost="${liftCost()}">Acheter · ${fmt(liftCost())}</button></div>`] : [])];
+    openSheet('alerts', `<h3>Alertes</h3>${rows.join('') || '<div class="sm mut" style="margin-top:8px">Aucune alerte.</div>'}<div class="btns"><button class="btn alt" data-a="closesheet">Fermer</button></div>`); liveUpdate($('sheet')); return 'keep';
   },
   sound: (_, el) => { S.sound = el.checked; },
   theme: id => { S.opts.theme = id; S.opts.themeSet = true; applyTheme(); panelSig = ''; renderTuto(); snd('click'); },
@@ -2736,15 +3214,18 @@ const ACT = {
   feedback: () => sendFeedback(),
   news: () => openNews(false),
   reset: () => {   // double appui : l'état est gardé hors du bouton, car le panneau est redessiné après chaque action
-    if (Date.now() - resetArmedAt < 4000) { resetArmedAt = 0; try { for (const k of [SAVE_KEY, ...OLD_KEYS]) localStorage.removeItem(k); } catch (e) {} S = newState(); applyTheme(); setSpeed(0); save(); setTab('usine'); closeSheet(); centerCam(); renderTuto(); toast('🗑 Données effacées : nouvelle partie, le jeu est en pause'); }
+    if (Date.now() - resetArmedAt < 4000) { resetArmedAt = 0; try { for (const k of [SAVE_KEY, SAVE_KEY + '-rl', SAVE_KEY + '-last', ...OLD_KEYS]) localStorage.removeItem(k); } catch (e) {} S = newState(); applyTheme(); setSpeed(0); save(); setTab('usine'); closeSheet(); centerCam(); renderTuto(); toast('🗑 Données effacées : nouvelle partie, le jeu est en pause'); }
     else { resetArmedAt = Date.now(); setTimeout(() => { panelSig = ''; }, 4100); }
   },
   tnext: () => tutoNext(),
   stock: () => openStock(),
-  load: () => { chargeOpen = null; openCharge(); },
+  load: () => { openWip(); return 'keep'; },
+  wip: () => { openWip(); return 'keep'; },
+  chargeoff: id => { chargeOpen = null; openCharge(false, +id); return 'keep'; },
+  chap: v => { chapAct(v); return 'keep'; },
   help: () => openHelp(),
   tipok: () => { tipShown = sayQ.length ? sayQ.shift() : null; renderTuto(); },
-  buylift: () => { if (build.on) setTimeout(() => planRefresh(), 0); const c = liftCost(); if (S.money < c || S.lifts.length >= 10) return; S.money -= c; const [x, y] = PARK(S.lifts.length); S.lifts.push({id: S.nid++, x, y, st: 'idle', job: null, tgt: null, path: [], dir: 0, idleT: -1e9}); snd('place'); toast(`🚜 Nouveau chariot élévateur (${S.lifts.length} en service)`, 'good'); if (build.on) { planSig = ''; planRefresh(); } },
+  buylift: () => { if (build.on) setTimeout(() => planRefresh(), 0); const c = liftCost(); if (S.money < c || S.lifts.length >= (S.mode === 'realiste' ? 14 : 10)) return; S.money -= c; const [x, y] = PARK(S.lifts.length); const rl = S.mode === 'realiste'; S.lifts.push({id: S.nid++, type: rl ? 'cart' : 'lift', x, y, st: 'idle', job: null, tgt: null, path: [], dir: 0, idleT: -1e9}); snd('place'); toast(rl ? `🛒 Nouveau chariot à lots (${S.lifts.length} en service)` : `🚜 Nouveau chariot élévateur (${S.lifts.length} en service)`, 'good'); if (build.on) { planSig = ''; planRefresh(); } },
   tskip: () => { const to = S.offers.find(o => o.tuto); if (to) signContract(to.id); S.tuto.done = true; if (!countType('chrome') && canPlace('chrome', 10, 14, 0).ok) { S.machines.push({id: S.nid++, t: 'chrome', x: 10, y: 14, r: 0, lvl: 1, q: [], job: null, prog: 0, need: 0, util: 0, paid: MT.chrome.cost}); toast('🔧 Andréas a installé une ligne de chromage dans la zone chimique', 'good'); } for (const j of S.jobs) j.fast = false; renderTuto(); },
 };
 document.addEventListener('click', e => {
@@ -2768,12 +3249,11 @@ function setSpeed(v) { if (v > 0 && (S.event || S.report || S.retirePending)) { 
 const TUTO = [
   {t: 'Bienvenue ! Je suis Andréas, chef d’atelier. Je t’accompagne pour ta première révision. Aujourd’hui, un train reste près de <b>200 jours</b> chez nous… 45 jours, à mon époque, on en rêvait. Un jour, peut-être. Le jeu est en <b>pause</b> : rien ne bouge tant que tu ne lances pas le temps.', btn: 'Commencer', modes: true},
   {t: 'Aéro Atlantique nous propose un <b>contrat</b> : 6 trains Régional, un tous les 30 jours. Ouvre <b>Contrats</b> et signe-le : ensuite, les commandes arrivent toutes seules.', short: 'Signe le contrat d’<b>Aéro Atlantique</b> (bouton bleu).', wait: 'launch', hl: 'nav-contrats'},
-  {t: 'Le temps est encore arrêté. Appuie sur <b>×1</b> en bas à droite pour le lancer, et regarde le camion arriver.', wait: 'speed', hl: 'speed', top: true},
+  {t: 'Le temps est encore arrêté. Appuie sur <b>×1</b> en bas à droite pour le lancer : c’est la vitesse réelle des chariots. Regarde le camion arriver, je te montre la suite.', wait: 'speed', hl: 'speed', top: true},
   {t: 'Le camion dépose le train à la réception. Un <b>chariot élévateur</b> vient le chercher et l’emmène au démontage par les allées. Avant chaque poste, le train attend aussi son <b>lancement</b> (dossier, gamme) : pastille « … ». Déplace la vue au doigt, zoome en pinçant.', btn: 'Suivant'},
-  {t: 'J’ai mis le jeu en <b>pause</b> pour que tu réfléchisses. Le contrôle a trouvé une <b>fissure</b> sur la contrefiche, et de la corrosion sous le chrome. Choisis comment remplacer la pièce.', short: 'Jeu en pause. Lis le rapport de <b>Pascal</b> ci-dessous, puis choisis comment remplacer la contrefiche.', wait: 'decided', top: true},
+  {t: 'J’ai mis le jeu en <b>pause</b> pour que tu réfléchisses. Pour la démonstration, j’ai provoqué un cas courant : le contrôle a trouvé une <b>fissure</b> sur la contrefiche, et de la corrosion sous le chrome. Choisis comment remplacer la pièce.', short: 'Jeu en pause. Lis le rapport de <b>Pascal</b> ci-dessous, puis choisis comment remplacer la contrefiche.', wait: 'decided', top: true},
   {t: 'Il faut rechromer la tige, mais l’atelier n’a pas de ligne de chromage ! Ouvre <b>Construire</b> : le <b>mode plan</b> s’affiche. J’y ai déjà posé une ligne de chromage dans la <b>zone chimique</b> (bordure rouge). Le jeu reste en pause pendant que tu construis.', short: 'Voici le <b>mode plan</b>. La ligne de chromage est posée dans la <b style="color:#d64545">zone chimique</b> : appui long pour la déplacer si tu veux, puis touche <b>Valider</b> en haut.', wait: 'built', hl: 'nav-build', top: true},
-  {t: 'Parfait. Relance le temps, cette fois en <b>×2</b> : le train va finir sa révision (chromage, dégazage, usinage, finition, remontage, essais). Dès que tu veux réfléchir, appuie sur <b>❚❚</b> en bas à droite : tout s’arrête, mais tu peux consulter et construire.', wait: 'deliver', hl: 'speed', top: true},
-  {t: 'Retiens ceci : désormais, plusieurs trains seront en atelier en même temps. C’est ton <b>encours</b>, sur la pastille 🚂 en haut. Plus il grossit, plus chaque train attend, et plus le <b>TAT</b> grimpe. La tuile <b>Charge atelier</b> dit si tes postes ont la capacité de suivre tes contrats : au-delà de 100 %, les files s’allongent. Surveille les deux avant de signer !', btn: 'Compris', hl: 'load', top: true},
+  {t: 'Parfait. Relance le temps, cette fois en <b>×8</b> : le train va finir sa révision (chromage, dégazage, usinage, finition, remontage, essais). Dès que tu veux réfléchir, appuie sur <b>❚❚</b> en bas à droite : tout s’arrête, mais tu peux consulter et construire.', wait: 'deliver', hl: 'speed', top: true},
   {t: 'Premier train libéré avec sa <b>Form 1</b> ! Chaque livraison est notée sur <b>3 étoiles</b> : délai, coût, qualité. Le jour où cet atelier tiendra les 45 jours… mes tomates me reverront. D’autres compagnies t’attendent dans <b>Contrats</b>. À toi de jouer !', btn: 'Terminer'},
 ];
 let tipShown = null; const sayQ = [];
@@ -2791,12 +3271,16 @@ const TIPS = {
 };
 function checkTips() {
   if (!S.tuto.done || tipShown || build.on) return;
-  for (const k in TIPS) { if (S.tips[k]) continue; const t = TIPS[k](); if (t) { S.tips[k] = 1; tipShown = {who: 'andreas', t}; renderTuto(); snd('disc'); return; } }
+  for (const k in TIPS) { if (S.tips[k]) continue; const t = TIPS[k](); if (t) { S.tips[k] = 1; tipShown = {who: chief(), t}; renderTuto(); snd('disc'); return; } }
 }
 function renderTuto() {
   const el = $('tuto'); document.querySelectorAll('.pulse').forEach(e => e.classList.remove('pulse'));
   // dans Menu et Produits, la bulle d'Andréas ne doit pas masquer les boutons
   if (tab === 'menu' || tab === 'produits') { el.classList.add('hidden'); return; }
+  if (S.tuto.done && S.chap && S.chap.cur && CHAP[S.chap.cur]) {
+    const so = !$('sheet').classList.contains('hidden'); el.classList.remove('hidden'); el.classList.toggle('mini', so); el.classList.toggle('top', so || (build.on && !chapSugg));
+    el.innerHTML = chapHtml(); return;
+  }
   if (tipShown && S.tuto.done) {
     el.classList.remove('hidden'); el.classList.toggle('top', !$('sheet').classList.contains('hidden'));
     el.innerHTML = `<div class="who">${AVATAR(20, tipShown.who)}<div><b>${WHO[tipShown.who][0]}</b><div class="xs mut">${WHO[tipShown.who][1]}</div></div></div><p>${tipShown.t}</p><div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn" style="flex:none;min-height:32px;padding:4px 16px" data-a="tipok">Compris</button></div>`;
@@ -2814,7 +3298,7 @@ function renderTuto() {
     if (st.hl) $(st.hl).classList.add('pulse'); return;
   }
   el.innerHTML = `<div class="who">${AVATAR(22)}<div><b>Andréas</b><div class="xs mut">chef d’atelier</div></div><div style="flex:1"></div><span class="xs" style="color:#1f62b5;font-weight:700">${S.tuto.step + 1}/${TUTO.length}</span></div>
-    <p>${st.t}</p>${st.modes ? '<div class="xs mut" style="margin-top:6px">Affichage des menus</div>' + THEMES() : ''}${st.modes ? '<div class="modes"><div class="mode on"><b style="color:#1f62b5">Arcade</b><div class="xs mut">Le train circule entier · conseillé</div></div><div class="mode off"><b style="color:#f3b23f">Réaliste</b><div class="xs mut">Flux éclaté + kitting · bientôt</div></div></div>' : ''}
+    <p>${st.t}</p>${st.modes ? '<div class="xs mut" style="margin-top:6px">Affichage des menus</div>' + THEMES() : ''}${st.modes ? '<div class="xs mut" style="margin-top:6px">Mode de jeu</div>' + MODES(true) : ''}
     <div class="row sb" style="margin-top:10px"><div class="dots">${TUTO.map((_, i) => `<i class="${i <= S.tuto.step ? 'on' : ''}"></i>`).join('')}</div><div class="row"><button class="btn alt" style="flex:none;min-height:32px;padding:4px 12px" data-a="tskip">Passer</button>${st.btn ? `<button class="btn" style="flex:none;min-height:32px;padding:4px 14px" data-a="tnext">${st.btn}</button>` : ''}</div></div>`;
   if (st.hl) $(st.hl).classList.add('pulse');
 }
@@ -2823,11 +3307,106 @@ function tutoEvent(ev, data) {
   if (ev === 'deliver') onDeliver(data);
   if (S.tuto.done) return;
   const st = TUTO[S.tuto.step]; if (!st) return;
-  if (ev === 'decision' && data.tutoJob) { setSpeed(0); if (S.tuto.step < 4) { S.tuto.step = 4; renderTuto(); } return; }
+  if (ev === 'decision' && data.tutoJob) { setSpeed(0); const mc = M(data.lastMid) || S.machines.find(m => m.t === 'cnd');
+    if (mc) { const [w, d] = dims(mc); focusOn(mc.x + w / 2 - 1.5, mc.y + d / 2 - 1.5, .5, 1.9); }
+    vsay('pascal', 'Attends… j’ai trouvé quelque chose au ressuage !', 2600);
+    setTimeout(() => { if (S.decisions.includes(data.id) && !QUIET) { openDecision(data.id); if (mc) zoomToMachine(mc); } }, 2400);
+    if (S.tuto.step < 4) { S.tuto.step = 4; renderTuto(); } return; }
   if (ev === 'speed' && !(data > 0)) return;
   if (st.wait === ev && (ev !== 'deliver' || data.tutoJob) && (ev !== 'built' || data === 'chrome')) { if (ev === 'launch') setTimeout(() => setTab('usine'), 600); tutoNext(); }
 }
 
+
+// =====================================================================
+// 7b. CHAPITRES : une notion à la fois, déclenchée par le jeu (allées, encours, charge, lots)
+// =====================================================================
+let chapSugg = null, chapT = 0;
+function chapS() { return S.chap || (S.chap = {done: {}, later: {}, cur: null, step: 0}); }
+const CHAP = {
+  allees: {n: 2, t: 'les allées', steps: [
+    d => ({p: `Regarde ce trajet : pour aller ${de(d.A)} ${au(d.B)}, le chariot fait le tour par les allées. <b>${d.d} cases</b>, à chaque train ! Une allée plus directe, et chacun gagne du temps.`, b: [['later', 'Plus tard', 1], ['next', 'Montre-moi']]}),
+    d => (chapSugg && chapSugg.tiles.length ? {p: `En pointillés bleus, l’allée que je te propose : <b>${chapSugg.tiles.length} cases</b> (${fmt(Math.ceil(chapSugg.tiles.length * .5))}). Le trajet passe de <b>${chapSugg.d0} à ${chapSugg.d1} cases</b> : ${chapGain()}.`, b: [['skip', 'Non merci', 1], ['addais', 'Ajouter au plan']]}
+      : {p: `Ici, pas de raccourci évident : les postes sont trop entourés. Essaie de <b>rapprocher ces deux postes</b> (appui long puis glisser), ou trace une allée dans l’onglet <b>Allées</b>.`, b: [['end', 'Compris']]}),
+    () => ({p: 'C’est dans ton plan, en vert. Touche <b>Valider</b> en haut pour construire l’allée. Tu peux en tracer d’autres dans l’onglet <b>Allées</b> : glisse le doigt de case en case.', b: [['end', 'Compris']]})]},
+  encours: {n: 3, t: 'l’encours', steps: [
+    d => ({p: `<b>${d.wip} trains</b> en même temps, pour un atelier qui en fait passer <b>${d.rec}</b> sereinement. Les autres ne vont pas plus vite : ils attendent leur tour à chaque poste. C’est ça qui fait grimper le <b>TAT</b>.`, b: [['later', 'Plus tard', 1], ['wip', 'Voir l’encours']]})]},
+  charge: {n: 4, t: 'la charge', steps: [
+    d => ({p: `Belle offre… mais regarde la charge : avec elle, l’atelier passerait à <b>${chargePct(loadModel(S.offers.find(o => o.id === d.oid) || null).pct / 100)}</b>. Au-delà de 100 %, ton goulot ne suit plus : tous les trains attendront, même ceux des autres clients.`, b: [['later', 'Plus tard', 1], ['chargeoff', 'Voir la charge']]}),
+    () => ({p: 'Ici, la charge si tu signes. Améliore le <b>goulot</b> (en haut) ou ajoute un poste, puis signe : tu resteras sous 100 %.', b: [['end', 'Compris']]})]},
+  lots: {n: 5, t: 'lots et kit', steps: [
+    () => ({p: 'Mode Réaliste : au démontage, le train devient <b>5 lots</b> (tige, caisson, axes, supports, pièces simples). Chacun suit son propre parcours, puis ils se retrouvent au <b>kitting</b> devant le remontage.', b: [['later', 'Plus tard', 1], ['kit', 'Voir les lots']]}),
+    () => ({p: 'Le remontage démarre quand les 5 lots sont là <b>et</b> qu’un kit de composants neufs est disponible. Surveille la pastille <b>📦</b> en haut : c’est ton magasin.', b: [['end', 'Compris']]})]},
+};
+const de = m => (m ? (/^[AEIOUÉ]/i.test(MT[m.t].short) ? 'de l’' : 'du ') + MT[m.t].short.toLowerCase() : 'd’un poste');
+const au = m => (m ? (/^[AEIOUÉ]/i.test(MT[m.t].short) ? 'à l’' : 'au ') + MT[m.t].short.toLowerCase() : 'à l’autre');
+function chapGain() { const g = chapSugg, pm = trainsPerMonth(), dj = (g.d0 - g.d1) / LIFT_TPD; return `environ <b>−${nf1.format(dj)} j par passage</b>${pm >= 1 ? `, soit ≈ ${Math.max(1, Math.round(dj * pm))} j gagnés par mois` : ''}`; }
+function chapStart(k, data) { const c = chapS(); c.cur = k; c.step = 0; c.data = data || {}; c.prev = S.speed || c.prev || 1; if (S.speed) setSpeed(0); chapSugg = null;
+  if (k === 'allees' && data.pts) { const m = data.pts[Math.floor(data.pts.length / 2)]; focusOn(m[0] / T - 1.5, m[1] / T - 1.5, .5, 1.1); }
+  renderTuto(); snd('disc'); }
+function chapEnd(later) { const c = chapS(); if (!c.cur) return; if (later) c.later[c.cur] = S.day + 60; else c.done[c.cur] = 1; if (c.cur === 'allees') S.longTrip = null; c.cur = null; chapSugg = null; renderTuto(); if (!build.on && !S.speed) setSpeed(c.prev || 1); }
+function chapAct(v) {
+  const c = chapS(); if (!c.cur) return; const d = c.data;
+  if (v === 'later') return chapEnd(true);
+  if (v === 'end' || v === 'skip') return chapEnd(false);
+  if (v === 'next' && c.cur === 'allees') { enterBuild(); build.prevSpeed = c.prev; PLAN.tab = 'allees'; chapSugg = suggestAisle(d.a, d.b); c.step = 1;
+    if (chapSugg) { const P = chapSugg.before.concat(chapSugg.tiles.map(([x, y]) => [(x + .5) * T, (y + .5) * T])), xs = P.map(p => p[0]), ys = P.map(p => p[1]);
+      const x0 = Math.min(...xs) - 2 * T, x1 = Math.max(...xs) + 2 * T, y0 = Math.min(...ys) - 2 * T, y1 = Math.max(...ys) + 2 * T, hv = innerHeight - 330;
+      cam.z = Math.max(.35, Math.min(1.6, innerWidth / (x1 - x0), hv / (y1 - y0))); cam.x = (x0 + x1) / 2 - innerWidth / cam.z / 2; cam.y = (y0 + y1) / 2 - (110 + hv / 2) / cam.z; clampCam(); }
+    planRefresh(); renderTuto(); return; }
+  if (v === 'addais' && chapSugg && plan) { planPush(); const g = plan.aisle.split(''); for (const [x, y] of chapSugg.tiles) g[y * MAP_W + x] = '1'; plan.aisle = g.join(''); planSig = ''; planRefresh(); c.step = 2; renderTuto(); snd('place'); return; }
+  if (v === 'wip') { chapEnd(false); openWip(); return; }
+  if (v === 'chargeoff') { c.step = 1; chargeOpen = null; openCharge(false, d.oid); renderTuto(); return; }
+  if (v === 'kit') { c.step = 1; openKit(d.wo); renderTuto(); return; }
+}
+function chapCheck() {   // déclencheurs (une fois par seconde, jamais pendant un autre dialogue)
+  if (performance.now() - chapT < 1000) return; chapT = performance.now();
+  const c = chapS(); if (!S.tuto.done || c.cur || tipShown || outro || build.on || !$('sheet').classList.contains('hidden') || S.retirePending) return;
+  const ok = k => !c.done[k] && S.day >= (c.later[k] || 0);
+  if (ok('lots') && S.mode === 'realiste' && Object.keys(S.kits || {}).length) return chapStart('lots', {wo: +Object.keys(S.kits)[0]});
+  if (ok('allees') && S.longTrip && S.speed > 0 && tab === 'usine') { const A = M(S.longTrip.a), B = M(S.longTrip.b); if (!A || !B) { S.longTrip = null; return; }
+    const pts = [outPos(A)].concat(route(outPos(A), machineCenter(B))); return chapStart('allees', Object.assign({}, S.longTrip, {A, B, pts})); }
+  const rec = wipRec(), wip = trainsAll().length;
+  if (ok('encours') && rec && wip >= 5 && wip > rec * 1.15 && S.speed > 0) return chapStart('encours', {wip, rec});
+  if (ok('charge') && tab === 'contrats') { const o = S.offers.find(o => { const p = loadModel(o).pct; return !o.tuto && isFinite(p) && p > 85; }); if (o) return chapStart('charge', {oid: o.id}); }
+}
+function chapTripPts() { const c = S && S.chap; return c && c.cur === 'allees' && c.step === 0 && !build.on && c.data.pts ? c.data : null; }
+function chapHtml() {   // bulle du chapitre en cours (même gabarit que le tutoriel)
+  const c = chapS(), C = CHAP[c.cur]; if (!C) return ''; const st = C.steps[Math.min(c.step, C.steps.length - 1)](c.data);
+  return `<div class="who">${AVATAR(20, chief())}<div><b>${WHO[chief()][0]}</b><div class="xs mut">chapitre ${C.n} · ${C.t}</div></div></div><p>${st.p}</p>
+    <div class="row sb" style="margin-top:8px"><div class="dots">${C.steps.map((_, i) => `<i class="${i <= c.step ? 'on' : ''}"></i>`).join('')}</div><div class="row">${st.b.map(([a, t, alt]) => `<button class="btn ${alt ? 'alt' : ''}" style="flex:none;min-height:32px;padding:4px 12px" data-a="chap" data-id="${a}">${t}</button>`).join('')}</div></div>`;
+}
+function suggestAisle(a, b) {   // plus court chemin du poste A au poste B, en réutilisant les allées ; les cases nouvelles forment l'allée suggérée
+  const A = M(a), B = M(b); if (!A || !B) return null;
+  const occ = new Uint8Array(MAP_W * MAP_H); for (const m of S.machines) { const [w, h] = dims(m); for (let i = 0; i < w; i++) for (let k = 0; k < h; k++) { const x = m.x + i, y = m.y + k; if (x >= 0 && y >= 0 && x < MAP_W && y < MAP_H) occ[y * MAP_W + x] = 1; } }
+  const pass = (x, y) => x >= 0 && y >= 0 && x < MAP_W && y < MAP_H && !occ[y * MAP_W + x] && (isAisle(x, y) || !['wall', 'locked', 'fixed'].includes(zoneAt(x, y)));
+  const [ox, oy] = outPos(A), sx = Math.max(0, Math.min(MAP_W - 1, Math.floor(ox / T))), sy = Math.max(0, Math.min(MAP_H - 1, Math.floor(oy / T)));
+  const [bw, bh] = dims(B), goal = (x, y) => x >= B.x - 1 && x <= B.x + bw && y >= B.y - 1 && y <= B.y + bh;
+  const N = MAP_W * MAP_H, dist = new Float32Array(N).fill(1e9), prev = new Int32Array(N).fill(-1), done = new Uint8Array(N), s0 = sy * MAP_W + sx; dist[s0] = 0;
+  let end = -1;
+  for (let it = 0; it < N; it++) { let u = -1, du = 1e9; for (let i = 0; i < N; i++) if (!done[i] && dist[i] < du) { du = dist[i]; u = i; } if (u < 0) break; done[u] = 1;
+    const x = u % MAP_W, y = (u / MAP_W) | 0; if (u !== s0 && goal(x, y)) { end = u; break; }
+    for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) { if (!pass(nx, ny)) continue; const v = ny * MAP_W + nx, w = du + (isAisle(nx, ny) ? 1 : 1.6); if (w < dist[v]) { dist[v] = w; prev[v] = u; } } }
+  const rt = [outPos(A)].concat(route(outPos(A), machineCenter(B))); let d0 = 0; for (let i = 1; i < rt.length; i++) d0 += (Math.abs(rt[i][0] - rt[i - 1][0]) + Math.abs(rt[i][1] - rt[i - 1][1])) / T;
+  const res = {before: rt, d0: Math.round(d0), tiles: [], path: [], d1: Math.round(d0)};
+  if (end < 0) return res;
+  const path = []; for (let c = end; c >= 0; c = c === s0 ? -1 : prev[c]) path.push([c % MAP_W, (c / MAP_W) | 0]); path.reverse();
+  const tiles = path.filter(([x, y]) => !isAisle(x, y)), d1 = path.length + 1;
+  if (!tiles.length || tiles.length > 16 || d1 > d0 - 4) return res;
+  return Object.assign(res, {tiles, path, d1});
+}
+function openWip() {   // fiche Encours : combien de trains en même temps, et pourquoi c'est important
+  const tr = trainsAll(), n = tr.length, rec = wipRec(), L = loadModel(), rk = tr.filter(j => { const r = jRisk(j); return r && r.late; }).length;
+  const col = !rec || n <= rec ? 'var(--ok)' : (n <= rec * 1.3 ? 'var(--warn)' : 'var(--bad)'), mx = Math.max(2 * (rec || n || 1), n + 1);
+  openSheet('wip', `<div class="row sb"><h3>Encours</h3><span class="xs mut">trains en atelier</span></div>
+    <div class="row" style="align-items:baseline;gap:8px;margin-top:8px"><b style="font-size:34px;color:${col}">${n}</b><span class="sm mut">${rec ? `pour <b style="color:var(--txt)">${rec} conseillés</b>` : 'aucun contrat actif'}${rk ? ` · <b class="bad">${rk} à risque</b>` : ''}</span></div>
+    ${rec ? `<div class="wipg"><i style="left:${Math.min(98, n / mx * 100)}%"></i><u style="left:${rec / mx * 100}%"></u></div><div class="xs mut row sb"><span>0</span><span>conseillé ${rec}</span><span>${mx}</span></div>` : ''}
+    <div class="card" style="background:var(--card2);margin-top:10px"><div class="sm"><b>Ce que ça change</b></div>
+      <svg viewBox="0 0 330 104" width="100%"><line x1="24" y1="88" x2="320" y2="88" stroke="#21407a"/><line x1="24" y1="8" x2="24" y2="88" stroke="#21407a"/><path d="M24 82 C80 48 120 32 165 28 L320 27" fill="none" stroke="#35c98a" stroke-width="3"/><path d="M24 76 L165 68 C230 56 280 28 320 12" fill="none" stroke="#ff6b6b" stroke-width="3"/><line x1="165" y1="8" x2="165" y2="88" stroke="#8ea2c4" stroke-dasharray="4 4"/><text x="170" y="100" fill="#8ea2c4" font-size="10">conseillé</text><text x="226" y="22" fill="#35c98a" font-size="10.5">livraisons / mois</text><text x="212" y="56" fill="#ff6b6b" font-size="10.5">TAT</text><text x="268" y="100" fill="#8ea2c4" font-size="10">encours →</text></svg>
+      <div class="xs mut">Au-delà du conseillé, tu ne livres pas plus vite : chaque train attend plus longtemps à chaque poste.</div></div>
+    <div class="card" style="background:var(--card2)"><div class="sm"><b>${rec && n > rec ? `Pour revenir à ${rec}` : 'Pour garder le cap'}</b></div><div class="xs" style="line-height:1.6;margin-top:4px">• ne signe pas toutes les offres tout de suite<br>• étale les commandes ponctuelles<br>• renforce ton goulot${L.t ? ` : <b>${MT[L.t].short}</b> (le conseillé monte)` : ''}</div></div>
+    <div class="xs mut" style="margin-top:8px">Conseillé = les trains que tes contrats mettent normalement en atelier (cadence × objectif de TAT), réduit si ton goulot dépasse 100 % de charge.</div>
+    <div class="btns"><button class="btn alt" data-a="trains">🚂 Liste des trains</button><button class="btn alt" data-a="charge">📊 Charge</button></div>`);
+}
 // =====================================================================
 // 8. SONS (WebAudio, sans fichier)
 // =====================================================================
@@ -2849,9 +3428,10 @@ function snd(kind) {
 // =====================================================================
 // 9. BOUCLE, SAUVEGARDE, HUD
 // =====================================================================
-function save() { S.savedAt = Date.now(); try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch (e) {} }
+const slotKey = m => (m === 'realiste' ? SAVE_KEY + '-rl' : SAVE_KEY);   // une sauvegarde par mode de jeu
+function save() { S.savedAt = Date.now(); try { localStorage.setItem(slotKey(S.mode), JSON.stringify(S)); localStorage.setItem(SAVE_KEY + '-last', S.mode || 'arcade'); } catch (e) {} }
 sheetDrag();
-function load() { try { const r = localStorage.getItem(SAVE_KEY); if (r) { S = Object.assign(newState(), JSON.parse(r)); if (!S.lifts || !S.lifts.length) S.lifts = newState().lifts; S.tips = S.tips || {}; return true; } } catch (e) {} S = newState(); return false; }
+function load(mode) { try { const m = mode || localStorage.getItem(SAVE_KEY + '-last') || 'arcade', r = localStorage.getItem(slotKey(m)); if (r) { S = Object.assign(newState(m), JSON.parse(r)); if (S.speed > 2) S.speed = 2; if (S.tuto && !S.tuto.done && S.tuto.step >= TUTO.length) S.tuto.done = true; if (!S.lifts || !S.lifts.length) S.lifts = newState().lifts; S.tips = S.tips || {}; return true; } } catch (e) {} S = newState(); return false; }
 function simulate(sec) { const days = Math.min(sec, 7200) / DAY; QUIET = true; try { let d = days; while (d > 0) { const s = Math.min(.05, d); step(s, true); d -= s; } } finally { QUIET = false; } return days; }
 
 let progSig = '';
@@ -2864,8 +3444,11 @@ function hud() {
   { const fc = $('followchip'), fj = followId != null && !build.on && $('sheet').classList.contains('hidden') ? J(followId) : null; fc.classList.toggle('hidden', !fj); if (fj) set('fc-t', `🎥 ${jcode(fj)} · ${jstat(fj).t}`); }
   { const u = S.unread || 0, b = $('unread'); if (b) { b.classList.toggle('hidden', !u); b.textContent = u > 9 ? '9+' : u; } }
   set('day', S.speed ? `Jour ${Math.floor(S.day) + 1}` : `❚❚ En pause · Jour ${Math.floor(S.day) + 1}`); $('day').classList.toggle('paused', !S.speed);
-  { const tr = S.jobs.filter(j => j.kind === 'train'), rk = tr.filter(j => { const r = jRisk(j); return r && r.late; }).length;
-    $('load').querySelector('.ld').style.background = rk ? '#ff6b6b' : '#35c98a'; set('load-txt', rk ? `🚂 ${tr.length} · ⚠ ${rk} à risque` : `🚂 ${tr.length} en atelier`); }
+  { const tr = trainsAll(), rk = tr.filter(j => { const r = jRisk(j); return r && r.late; }).length;
+    const rec = S.tuto.done ? wipRec() : null, n = tr.length, col = !rec ? '#35c98a' : (n <= rec ? '#35c98a' : (n <= rec * 1.3 ? '#f3b23f' : '#ff6b6b'));
+    $('load').querySelector('.ld').style.background = col;
+    set('load-txt', rec ? (rk ? `🚂 ${n}/${rec} · ⚠ ${rk}` : `🚂 ${n} · conseillé ${rec}`) : (rk ? `🚂 ${n} · ⚠ ${rk} à risque` : `🚂 ${n} en atelier`)); }
+  chapCheck();
   const miss = [...new Set(S.jobs.filter(j => j.missing).map(j => j.missing))];
   const liftSat = S.jobs.filter(j => j.waitLift).length >= 3;
   const n = miss.length + (S.decisions.length ? 1 : 0) + (liftSat ? 1 : 0), al = $('alerts'); al.classList.toggle('hidden', !n);
@@ -2880,8 +3463,9 @@ function hud() {
   set('goal-txt', goal); $('goal').classList.toggle('hidden', !goal);
   { const pg = $('prog'), nr = S.tuto.done ? palierNear() : null; pg.classList.toggle('hidden', !nr);
     { const alv = S.alv || 1, ob = S.obj ? S.obj.filter(o => objState(o).ok).length : 0;
-      const sig = [Math.round(a || 0), S.pal, alv, S.streak, ob, S.obj ? S.obj.length : 0, nr ? nr.k + nr.d : ''].join();
-      if (sig !== progSig) { progSig = sig; pg.innerHTML = nr ? ribbonHtml(false, nr) : ''; $('st-chips').innerHTML = (alv >= 2 ? `<div class="chip ${S.streak >= 3 ? 'hot' : ''}" data-a="gomenu">🔥 ×${S.streak || 0}</div>` : '') + (alv >= 3 && S.obj ? `<div class="chip" data-a="gomenu">🎯 ${ob}/${S.obj.length}</div>` : ''); } } }
+      const rl = S.mode === 'realiste', smin = rl ? Math.min(...FAMS.map(f => storeS().fam[f.k])) : 0, sblk = rl && S.machines.some(m => m.waitKit);
+      const sig = [Math.round(a || 0), S.pal, alv, S.streak, ob, S.obj ? S.obj.length : 0, nr ? nr.k + nr.d : '', smin, sblk].join();
+      if (sig !== progSig) { progSig = sig; pg.innerHTML = nr ? ribbonHtml(false, nr) : ''; $('st-chips').innerHTML = (alv >= 2 ? `<div class="chip ${S.streak >= 3 ? 'hot' : ''}" data-a="gomenu">🔥 ×${S.streak || 0}</div>` : '') + (alv >= 3 && S.obj ? `<div class="chip" data-a="gomenu">🎯 ${ob}/${S.obj.length}</div>` : '') + (rl ? `<div class="chip ${sblk || smin <= 1 ? 'hot' : ''}" data-a="store">📦 ${sblk ? 'kit manquant' : smin}</div>` : ''); } } }
   // les notifications restent au-dessus de l’élément du bas visible
   const sheetOn = !$('sheet').classList.contains('hidden'); document.body.classList.toggle('sheeton', sheetOn); document.body.classList.toggle('panelon', tab !== 'usine');
   const spOn = !build.on && !sheetOn && tab === 'usine';
@@ -2900,7 +3484,7 @@ function frame() {
   if (dt > 3) { if (S.speed > 0 && S.opts.away === 'run') { const d = simulate(dt); if (d > .5) toast(`⏳ ${Math.round(d)} jour(s) d’atelier rattrapés`); } }
   else if (S.speed > 0) { let days = dt * S.speed / DAY; while (days > 0) { const s = Math.min(.05, days); step(s, false); days -= s; } }
   if (S.speed > 0) { const r = challengeTick(); if (r) { S.prevSpeed = S.speed; setSpeed(0); if (r === 'event') { openEvent(); snd('disc'); } else openReport(); } }
-  draw();
+  tutoDirector(); draw();
   uiT += dt; if (uiT > .25) {
     uiT = 0; hud(); renderPanel(); checkTips();
     if (sheetKind && sheetKind.startsWith('machine:')) { const id = +sheetKind.split(':')[1], m = M(id); const sg = m ? `${m.job}|${m.q.length}|${m.lvl}|${Math.round(m.util * 20)}|${Math.ceil(Math.max(0, (m.down || 0) - S.day))}` : ''; if (sg !== sheetSig && !sheetDragging) { sheetSig = sg; $('sheet').innerHTML = '<div class="grab"></div>' + machineHtml(id); } liveUpdate($('sheet')); }
@@ -2913,7 +3497,7 @@ function frame() {
 // ---------- Démarrage ----------
 window.__dbg = {plan: () => plan, push: () => planPush(), undo: () => planUndo(), redo: () => planRedo(), diff: () => planDiff(), spot: (t, x, y) => findSpotD(t, x, y)};
 window.__open = id => openMachine(id); window.__openExp = () => openExp(); window.__avatar = AVATAR; window.__aisles = () => aislesChanged(); window.__deliv = id => openDeliver(id); window.__npc = w => npcPos[w]; window.__ch = {genEvent, resolveEvent, monthEnd, retire, challengeTick, openEvent, openReport, openRetire}; window.__sheet = (k, h) => openSheet(k, h); window.__tab = t => setTab(t); window.__theme = t => { S.opts.theme = t; applyTheme(); };
-Object.defineProperty(window, '__gl', {value: {get S() { return S; }, step, ACT, genContractOffer, signContract, addXp, monthEnd, tatAvg, loadModel, buyNode, evalDelivery, startAudit, decide, simulate, PROGS, MT, canPlace, buyCost, findSpot, reqStatus, BAYS, countType, repAvg, upCost, loadInfo, estLead, bottleneck, liftCost, anim, focusOn, cam, icam, build, served, isAisle, newGame(mode) { S = newState(mode); centerCam(); }, splitJob,
+Object.defineProperty(window, '__gl', {value: {get S() { return S; }, IP, step, ACT, genContractOffer, signContract, addXp, monthEnd, tatAvg, loadModel, buyNode, evalDelivery, startAudit, decide, simulate, PROGS, MT, canPlace, buyCost, findSpot, reqStatus, BAYS, countType, repAvg, upCost, loadInfo, estLead, bottleneck, liftCost, anim, focusOn, cam, icam, build, served, isAisle, newGame(mode) { S = newState(mode); centerCam(); }, splitJob,
   botBuild(t) { const c = buyCost(t); if (S.money < c) return false; const sp = findSpot(t, 18, 20); if (!canPlace(t, sp.x, sp.y, sp.r).ok) return false; S.money -= c; S.machines.push({id: S.nid++, t, x: sp.x, y: sp.y, r: sp.r, lvl: 1, q: [], job: null, prog: 0, need: 0, util: 0, paid: c}); return true; }}});
 const had = load();
 resize(); centerCam();
