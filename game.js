@@ -1625,7 +1625,7 @@ function igantry(x, y, w, d, h, u = .4, n = 1) {   // pont automatique au-dessus
     ibox(bx, y + .05, h + .14, .2, d - .1, .14, PAL.sn); ibox(bx - .04, y + d / 2 - .2, h - .18, .28, .4, .2, '#2b2f38');
     iline(IP(bx + .1, y + d / 2, h - .18), IP(bx + .1, y + d / 2, 1.25), '#2b2f38', 1.2); ibox(bx - .1, y + d / 2 - .25, .95, .4, .5, .3, '#c9d1dc'); }
 }
-function ifence(x, y, w, d, h = 1.15) {   // barrière de sécurité grillagée (côtés visibles)
+function icage(x, y, w, d, h = 1.15) {   // barrière de sécurité grillagée (côtés visibles)
   const pts = []; for (let i = 0; i <= w + .01; i += Math.max(.6, w / Math.ceil(w / 1))) pts.push([x + i, y + d]); for (let i = 0; i <= d + .01; i += Math.max(.6, d / Math.ceil(d / 1))) pts.push([x + w, y + d - i]);
   ctx.globalAlpha *= .9; poly([IP(x, y + d, .1), IP(x + w, y + d, .1), IP(x + w, y + d, h), IP(x, y + d, h)], 'rgba(255,205,60,.14)'); poly([IP(x + w, y, .1), IP(x + w, y + d, .1), IP(x + w, y + d, h), IP(x + w, y, h)], 'rgba(255,205,60,.12)'); ctx.globalAlpha /= .9;
   for (let k = 0; k < 5; k++) { const z = .2 + k * (h - .2) / 5; iline(IP(x, y + d, z), IP(x + w, y + d, z), 'rgba(80,80,60,.25)', .6); iline(IP(x + w, y + d, z), IP(x + w, y, z), 'rgba(80,80,60,.25)', .6); }
@@ -1652,7 +1652,7 @@ function igamme(t, x, y, w, d, g, job) {
   } else if (t === 'bain' || t === 'chrome') {
     igantry(x, y, w, d, 2.1, .3, R ? 2 : 1);
     ibox(x + w - .05, y + d - .9, 0, .3, .7, 1.1, '#3c475e'); fR(x + w - .05, y + d - .9, .3, .7, 0, 1.1, .15, .85, .55, .85, '#59c1ff');   // armoire de pilotage
-    if (R) { ifence(x - .05, y - .05, w + .1, d + .1, 1.2); itower(x + w + .05, y + .1, 0, 2); }
+    if (R) { icage(x - .05, y - .05, w + .1, d + .1, 1.2); itower(x + w + .05, y + .1, 0, 2); }
   } else if (t === 'cnd') {
     ibox(x + w - .15, y + .35, .55, .6, d - .7, .07, '#9aa6ba'); for (let i = 0; i < 4; i++) iline(IP(x + w - .1 + i * .15, y + .38, .63), IP(x + w - .1 + i * .15, y + d - .38, .63), '#5d6b82', 1);   // convoyeur d'entrée
     ihmi(x + .35, y + d + .05);
@@ -1668,7 +1668,7 @@ function igamme(t, x, y, w, d, g, job) {
     ihmi(x + w + .1, y + d - .6);
   } else if (t === 'ess') {
     ibox(x + .35, y + d - .05, 0, .9, .4, 1.6, '#24324a'); for (let k = 0; k < 3; k++) fL(x + .35, y + d - .05, .9, .4, 0, 1.6, .12, .88, .2 + k * .25, .38 + k * .25, ['#59c1ff', '#7cf0b0', '#ffb347'][k]);   // baie d'instrumentation
-    if (R) { irobot(x + w - .2, y + d - .6, 0, 1.05, PAL.ora, 1); ifence(x - .05, y - .05, w + .1, d + .55, 1.1); }
+    if (R) { irobot(x + w - .2, y + d - .6, 0, 1.05, PAL.ora, 1); icage(x - .05, y - .05, w + .1, d + .55, 1.1); }
   }
 }
 const mdims = m => dims(m);
