@@ -350,6 +350,7 @@ function retire() {   // pot de départ : la partie continue, en plus exigeant
 function challengeTick() {
   if (!S.tuto.done) return null;
   if (S.month && S.day >= S.month.start + 30 && !S.report) { if (monthEnd()) return 'report'; }
+  if (S.retirePending && !S.report && !S.event) return 'retire';
   if ((S.alv || 1) >= 4 && (S.opts || {}).events !== false && !S.event && S.day >= S.nextEv) {
     S.nextEv = S.day + (S.level >= 2 ? 40 + Math.random() * 30 : 60 + Math.random() * 40);
     const e = genEvent(); if (e) { S.event = e; return 'event'; }
@@ -542,7 +543,7 @@ function step(dt, offline) {
   for (const m of S.machines.slice()) if (m.pend && !m.job && !m.q.length && !S.lifts.some(l => l.tgt && l.tgt.mid === m.id) && !S.jobs.some(j => j.state === 'crane' && j.crane && j.crane.mid === m.id)) applyPend(m);
   // chantiers et audits
   for (const b of BAYS) { const st = S.bays[b.id]; if (st.end !== null && S.day >= st.end) { st.open = true; st.end = null; toast(`🏗️ Travée ${b.id} aménagée : nouvel espace disponible`, 'good'); snd('cash'); } }
-  for (const k in S.audits) if (S.day >= S.audits[k]) { delete S.audits[k]; S.unlocked[k] = true; toast(`🧾 Agrément obtenu : ${PROGS[k].name}`, 'good'); snd('cash'); }
+  for (const k in S.audits) if (S.day >= S.audits[k]) { delete S.audits[k]; S.unlocked[k] = true; toast(`🧾 Agrément obtenu : ${PROGS[k].name} · un client te propose déjà un contrat`, 'good'); snd('cash'); S.newProg = {k, n: 2}; if (S.offersOn) genContractOffer({prog: k, type: 'cad'}); }
   // commandes et offres
   // délestage : un train en file passe vers un poste du même type moins chargé
   if (S.day >= (S.nextBal || 0)) { S.nextBal = S.day + 1; rebalance(); if (S.mode === 'realiste') { storeDay(); if (S.admWo && Object.keys(S.admWo).length > 200) { const live = new Set(S.jobs.map(j => j.wo)); for (const k in S.admWo) if (!live.has(+k.split(':')[0])) delete S.admWo[k]; } } }
@@ -673,6 +674,7 @@ function genContractOffer(o = {}) {
   const type = o.type || types[Math.floor(Math.random() * types.length)];
   const w = progs.map(k => 1 + PROGS[k].size * .5); let x = Math.random() * w.reduce((a, b) => a + b, 0), prog = progs[0];
   for (let i = 0; i < progs.length; i++) { x -= w[i]; if (x <= 0) { prog = progs[i]; break; } }
+  if (!o.prog && S.newProg && S.newProg.n > 0 && S.unlocked[S.newProg.k]) { prog = S.newProg.k; S.newProg.n--; }
   if (o.prog) prog = o.prog;
   const p = PROGS[prog];
   let pl = [prog];
@@ -700,6 +702,19 @@ function signContract(id) {
   delete c.expires; S.contracts.push(c); S.known = S.known || {}; S.known[c.client] = 1;
   snd('cash'); toast(isPonct(c) ? `🤝 Commande ${CTYPE[c.type].k.toLowerCase()} signée : ${CLIENTS[c.client].name}, ${c.n} train${c.n > 1 ? 's' : ''}` : `🤝 Contrat signé avec ${CLIENTS[c.client].name} : ${c.n} trains, ${CTYPE[c.type].k.toLowerCase()}`, 'good');
   contractTick(); emit('launch', c);
+}
+// échange direct : une commande unitaire servie tout de suite par le stock de rotables ; les trains du client reviennent réviser pour le stock
+const exchOk = o => isPonct(o) && o.progs.length === 1 && (S.stock[o.progs[0]] || 0) >= o.n;
+const exchPay = o => Math.round(gainOf(o) * (o.type === 'urg' ? 1.2 : 1) * 10) / 10;
+function exchangeOffer(id) {
+  const o = S.offers.find(x => x.id === id); if (!o || !exchOk(o)) return;
+  const k = o.progs[0], pay = exchPay(o) * o.n; S.offers = S.offers.filter(x => x !== o);
+  S.stock[k] -= o.n; S.money += pay; S.stats.revenue += pay; S.stats.delivered += o.n; S.rep[o.client] = Math.min(100, S.rep[o.client] + (o.type === 'urg' ? 3 : 2));
+  if (S.month) { S.month.del += o.n; S.month.ontime += o.n; S.month.rev += pay; }
+  S.known = S.known || {}; S.known[o.client] = 1;
+  for (let i = 0; i < o.n; i++) spawnJob(null, {prog: k, toStock: true, waitUntil: S.day + 2 + i});
+  anim('out', CLIENTS[o.client].col, `Échange +${fmt(pay)}`); snd('cash');
+  toast(`🔁 Échange direct ${CLIENTS[o.client].name} : ${o.n} rotable${o.n > 1 ? 's' : ''} expédié${o.n > 1 ? 's' : ''} (+${fmt(pay)}). Son train rejoindra le stock après révision`, 'good');
 }
 function declineContract(id) { S.offers = S.offers.filter(x => x.id !== id); snd('click'); }
 
@@ -889,6 +904,7 @@ function monthEnd() {
   if (!S.retired && S.serene >= 6) S.retirePending = true;
   if (!S.retired && S.serene === 2) say('andreas', 'Encore un peu comme ça… et je commence à regarder les graines.', true);
   if (!S.retired && S.serene === 4) say('andreas', 'Je me suis surpris à feuilleter un catalogue de semences. Ne le dis à personne.', true);
+  if (!S.retired && S.serene === 5) { say('andreas', 'Dernier mois… Si le bilan est bon, je pose mon casque. Tiens bon !', true); toast('🌱 Andréas : encore un mois serein et il part à la retraite', 'good'); }
   const q = m.n % 3 === 0;
   const line = S.retired ? (a == null ? 'Pas assez de livraisons ce mois-ci pour juger.' : (a <= 45 ? 'On tient le cap d’Andréas. Il serait fier.' : (a <= 60 ? 'Ça reste solide. Gardons un œil sur les files.' : 'Le TAT remonte. Je te prépare la liste des postes qui coincent.')))
     : S.retirePending ? 'Six mois sous les quarante-cinq jours… Je crois que l’atelier est entre de bonnes mains.'
@@ -1524,8 +1540,9 @@ function drawNpcBubbles() {
 
 // ---------- machines ----------
 function hazardIso(x, y, w, d) { ctx.save(); poly([IP(x, y, .02), IP(x + w, y, .02), IP(x + w, y + d, .02), IP(x, y + d, .02)], PAL.yel); ctx.clip(); for (let i = -1; i < w + 1; i += .3) iline(IP(x + i, y + d, .02), IP(x + i + d, y, .02), '#2b2f38', 2); ctx.restore(); }
-function imachine(t, x, y, w, d, job, ghost) {
+function imachine(t, x, y, w, d, job, ghost, g = 0) {   // g : gamme (0 = aspect actuel, 1 conventionnel, 2 automatisé, 3 robotisé)
   const jc = job ? ucol(job) : null;
+  if (t === 'usi' && g === 1) { ilathe(x, y, w, d, job); return; }
   if (t === 'dem' || t === 'rem') {
     itop(x + .1, y + .1, x + w - .1, y + d - .1, .01, '#e3e7ee'); ctx.setLineDash([5, 3]); itop(x + .1, y + .1, x + w - .1, y + d - .1, .01, null, PAL.yel); ctx.setLineDash([]);
     ibox(x + .15, y + .25, 0, .35, .35, 3, PAL.sn); ibox(x + w - .5, y + .25, 0, .35, .35, 3, PAL.sn); ibox(x + .15, y + .25, 3, w - .3, .35, .3, PAL.sn);
@@ -1570,8 +1587,9 @@ function imachine(t, x, y, w, d, job, ghost) {
     iline(IP(x + .3, y + .3, 1.55), IP(x + w - .3, y + .3, 1.55), '#fff6c8', 2.5);
     ibox(x + w * .45, y + d * .4, 0, w * .35, d * .25, .4, PAL.sb);
     iell(x + .7, y + .7, 0, .3, PAL.yel); ibox(x + .6, y + .6, 0, .2, .2, .7, PAL.yel);
-    const a = IP(x + .7, y + .7, .8), b = IP(x + 1.2, y + .4, 1.6), c = IP(x + 1.8, y + .9, 1.2);
-    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); ctx.strokeStyle = '#e8edf5'; ctx.lineWidth = 5; ctx.lineJoin = 'round'; ctx.stroke();
+    if (g !== 1) { const a = IP(x + .7, y + .7, .8), b = IP(x + 1.2, y + .4, 1.6), c = IP(x + 1.8, y + .9, 1.2);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); ctx.strokeStyle = '#e8edf5'; ctx.lineWidth = 5; ctx.lineJoin = 'round'; ctx.stroke(); }
+    else { ibox(x + .45, y + .45, 0, .5, .4, .45, '#5d6b82'); iline(IP(x + .7, y + .65, .45), IP(x + 1.3, y + .8, .9), '#2b2f38', 1.6); ibox(x + 1.25, y + .72, .85, .18, .1, .1, PAL.yel); }   // conventionnel : pistolet manuel et son flexible
     if (job) igear(x + w * .4, y + d * .45, 0, .6, jc);
     ibox(x + w - .22, y + .1, 0, .12, d - .2, 1.6, PAL.white);
   } else if (t === 'ess') {
@@ -1581,6 +1599,76 @@ function imachine(t, x, y, w, d, job, ghost) {
     ibox(x + .15, y + .15, 4, w - .3, .3, .3, PAL.yel);
     ibox(x + w - .5, y + d - .5, 0, .3, .3, 4, PAL.grey); ibox(x + .15, y + d - .5, 4, w - .3, .3, .3, PAL.yel);
     ibox(x + w - .1, y + .3, 0, .5, .8, 1.1, '#2f5fb8'); for (let i = 0; i < 2; i++) { const [sx, sy] = IP(x + w + .4, y + .5 + i * .35, .8); ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(sx, sy, 2.4, 0, 7); ctx.fill(); ctx.strokeStyle = '#2b2f38'; ctx.lineWidth = .8; ctx.stroke(); }
+  }
+  if (g >= 2) igamme(t, x, y, w, d, g, job);
+}
+
+// ---------- gammes d'équipement : ajouts visuels (automatisé, robotisé) ----------
+function ihmi(x, y, z = 0, col = '#59c1ff') {   // pupitre opérateur sur pied, écran allumé
+  ibox(x, y, z, .12, .12, .95, '#5d6b82'); ibox(x - .08, y - .14, z + .95, .14, .42, .3, '#24324a');
+  fR(x - .08, y - .14, .14, .42, z + .95, .3, .12, .88, .15, .85, col);
+}
+function itower(x, y, z, on) { ibox(x - .05, y - .05, z, .1, .1, .35, '#2b2f38'); [['#d64545', 0], [PAL.ora, 1], [PAL.ok, 2]].forEach(([c, k]) => { const [sx, sy] = IP(x, y, z + .42 + k * .13); ctx.fillStyle = (on === k) ? c : shade(c, .5); ctx.fillRect(sx - 2.4, sy - 2, 4.8, 3.6); }); }
+function irobot(x, y, z, s, col = PAL.ora, pose = 0) {   // bras robot 6 axes : socle, épaule, coude, poignet, outil
+  cylZ(x, y, z, .24 * s, .22 * s, '#3a4458'); cylZ(x, y, z + .22 * s, .17 * s, .2 * s, col);
+  const P0 = IP(x, y, z + .42 * s), P1 = IP(x - .15 * s, y + .05 * s, z + 1.35 * s), P2 = IP(x - (.75 + .15 * pose) * s, y + (.25 - .2 * pose) * s, z + (1.2 - .2 * pose) * s), P3 = IP(x - (.85 + .15 * pose) * s, y + (.3 - .2 * pose) * s, z + (.8 - .2 * pose) * s);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const [lw, c] of [[9 * s, shade(col, .6)], [6.5 * s, col]]) { ctx.strokeStyle = c; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(...P0); ctx.lineTo(...P1); ctx.lineTo(...P2); ctx.stroke(); }
+  ctx.strokeStyle = '#3a4458'; ctx.lineWidth = 3.4 * s; ctx.beginPath(); ctx.moveTo(...P2); ctx.lineTo(...P3); ctx.stroke();
+  for (const q of [P0, P1, P2]) { ctx.fillStyle = '#2b2f38'; ctx.beginPath(); ctx.arc(q[0], q[1], 3.6 * s, 0, 7); ctx.fill(); ctx.fillStyle = shade(col, 1.25); ctx.beginPath(); ctx.arc(q[0], q[1], 1.6 * s, 0, 7); ctx.fill(); }
+  ctx.fillStyle = '#c9d1dc'; ctx.fillRect(P3[0] - 3 * s, P3[1] - 1, 6 * s, 4 * s);
+}
+function igantry(x, y, w, d, h, u = .4, n = 1) {   // pont automatique au-dessus des cuves : portique, chariot(s), palan
+  for (const [px, py] of [[x + .05, y + .05], [x + w - .2, y + .05], [x + .05, y + d - .2], [x + w - .2, y + d - .2]]) ibox(px, py, 0, .15, .15, h, '#7f8ea6');
+  ibox(x + .05, y + .05, h, w - .1, .15, .14, PAL.yel); ibox(x + .05, y + d - .2, h, w - .1, .15, .14, PAL.yel);
+  for (let k = 0; k < n; k++) { const bx = x + .25 + (w - .7) * ((u + k * .45) % 1);
+    ibox(bx, y + .05, h + .14, .2, d - .1, .14, PAL.sn); ibox(bx - .04, y + d / 2 - .2, h - .18, .28, .4, .2, '#2b2f38');
+    iline(IP(bx + .1, y + d / 2, h - .18), IP(bx + .1, y + d / 2, 1.25), '#2b2f38', 1.2); ibox(bx - .1, y + d / 2 - .25, .95, .4, .5, .3, '#c9d1dc'); }
+}
+function ifence(x, y, w, d, h = 1.15) {   // barrière de sécurité grillagée (côtés visibles)
+  const pts = []; for (let i = 0; i <= w + .01; i += Math.max(.6, w / Math.ceil(w / 1))) pts.push([x + i, y + d]); for (let i = 0; i <= d + .01; i += Math.max(.6, d / Math.ceil(d / 1))) pts.push([x + w, y + d - i]);
+  ctx.globalAlpha *= .9; poly([IP(x, y + d, .1), IP(x + w, y + d, .1), IP(x + w, y + d, h), IP(x, y + d, h)], 'rgba(255,205,60,.14)'); poly([IP(x + w, y, .1), IP(x + w, y + d, .1), IP(x + w, y + d, h), IP(x + w, y, h)], 'rgba(255,205,60,.12)'); ctx.globalAlpha /= .9;
+  for (let k = 0; k < 5; k++) { const z = .2 + k * (h - .2) / 5; iline(IP(x, y + d, z), IP(x + w, y + d, z), 'rgba(80,80,60,.25)', .6); iline(IP(x + w, y + d, z), IP(x + w, y, z), 'rgba(80,80,60,.25)', .6); }
+  for (const [px, py] of pts) iline(IP(px, py, 0), IP(px, py, h), '#e0b21c', 1.6);
+  iline(IP(x, y + d, h), IP(x + w, y + d, h), PAL.yel, 2.2); iline(IP(x + w, y + d, h), IP(x + w, y, h), PAL.yel, 2.2);
+}
+function ifloorlight(x, y, w, d) { ctx.save(); ctx.setLineDash([4, 3]); itop(x, y, x + w, y + d, .015, 'rgba(63,214,255,.10)', '#3fd6ff'); ctx.restore(); }
+function ilathe(x, y, w, d, job) {   // tour conventionnel : banc, poupée, contre-pointe, chariot, bac à copeaux, tapis opérateur
+  const X = x + .25, Y = y + .45, L = w - .5;
+  ishadow(X, Y, L, .9); ibox(X, Y + .1, 0, L, .7, .75, '#5f7896'); ibox(X + .05, Y, .75, L - .1, .9, .08, '#3d4f66');
+  ibox(X + .05, Y + .1, .83, .75, .7, .6, '#4c6688'); fL(X + .05, Y + .1, .75, .7, .83, .6, .2, .8, .3, .7, '#2b3a50');
+  ibox(X + L - .65, Y + .2, .83, .5, .5, .4, '#4c6688'); ibox(X + L * .5, Y + .05, .83, .45, .8, .22, '#c9d3e2'); ibox(X + L * .5 + .1, Y + .25, 1.05, .25, .3, .14, '#8a97ab');
+  iline(IP(X + .8, Y + .45, 1.1), IP(X + L - .65, Y + .45, 1.05), '#aab4c3', 3);
+  itop(x + .3, y + d - .45, x + w - .3, y + d - .1, .015, '#2b2f38'); ctx.save(); ctx.setLineDash([3, 3]); itop(x + .3, y + d - .45, x + w - .3, y + d - .1, .02, null, PAL.yel); ctx.restore();
+  ibox(X - .2, Y + .15, 0, .2, .5, .35, '#5d6b82');
+  if (job) { const [sx, sy] = IP(X + L - .2, Y + .2, 1.45); ctx.fillStyle = PAL.ok; ctx.beginPath(); ctx.arc(sx, sy, 2.2, 0, 7); ctx.fill(); }
+}
+function igamme(t, x, y, w, d, g, job) {
+  const R = g === 3;
+  if (t === 'dem' || t === 'rem') {
+    ibox(x + w * .38, y + d * .45, 0, 1.3, .9, .55, PAL.yel); ibox(x + w * .38 + .1, y + d * .45 + .1, .55, 1.1, .7, .08, '#3a4458'); iline(IP(x + w * .38 + .25, y + d * .45 + .9, .1), IP(x + w * .38 + .65, y + d * .45 + .9, .5), '#c9d1dc', 3.5);   // table vireuse hydraulique
+    ihmi(x + w - .35, y + d - .35);
+    if (R) { ifloorlight(x + w - 1.3, y + .55, 1.1, 1.1); irobot(x + w - .55, y + .9, 0, 1.15, '#e9eef6'); itower(x + w - .25, y + .3, 0, 2); }
+  } else if (t === 'bain' || t === 'chrome') {
+    igantry(x, y, w, d, 2.1, .3, R ? 2 : 1);
+    ibox(x + w - .05, y + d - .9, 0, .3, .7, 1.1, '#3c475e'); fR(x + w - .05, y + d - .9, .3, .7, 0, 1.1, .15, .85, .55, .85, '#59c1ff');   // armoire de pilotage
+    if (R) { ifence(x - .05, y - .05, w + .1, d + .1, 1.2); itower(x + w + .05, y + .1, 0, 2); }
+  } else if (t === 'cnd') {
+    ibox(x + w - .15, y + .35, .55, .6, d - .7, .07, '#9aa6ba'); for (let i = 0; i < 4; i++) iline(IP(x + w - .1 + i * .15, y + .38, .63), IP(x + w - .1 + i * .15, y + d - .38, .63), '#5d6b82', 1);   // convoyeur d'entrée
+    ihmi(x + .35, y + d + .05);
+    if (R) { irobot(x + w + .3, y + d - .4, 0, 1.0, PAL.ora, 1); const [sx, sy] = IP(x + w * .5, y + d * .45, 2.15); ctx.fillStyle = '#3fd6ff'; ctx.beginPath(); ctx.arc(sx, sy, 4, 0, 7); ctx.fill(); ctx.globalAlpha = .25; ctx.beginPath(); ctx.arc(sx, sy, 9, 0, 7); ctx.fill(); ctx.globalAlpha = 1; }   // caméra de vision
+  } else if (t === 'usi') {
+    if (R) { ifloorlight(x - .1, y + d - .1, 1.2, .9); ibox(x - .15, y + d - .05, 0, .6, .6, .5, '#8a97ab'); for (let k = 0; k < 2; k++) ibox(x - .1, y + d, .5 + k * .22, .5, .5, .18, k ? '#c9d3e2' : '#aab4c3'); irobot(x + .8, y + d + .35, 0, .95, PAL.ora); itower(x + w - .3, y + .2, 1.75, 2); }   // robot de chargement et magasin à palettes
+    else ihmi(x + w + .1, y + d - .5);
+  } else if (t === 'four') {
+    ihmi(x + w - .2, y + d + .1, 0, '#ffb347');
+    if (R) { iline(IP(x + .2, y + d + .25, .02), IP(x + w - .7, y + d + .25, .02), '#7f8ea6', 2); iline(IP(x + .2, y + d + .55, .02), IP(x + w - .7, y + d + .55, .02), '#7f8ea6', 2); ibox(x + w * .35, y + d + .15, .03, .8, .5, .25, PAL.sn); ibox(x + w * .35 + .15, y + d + .2, .28, .5, .4, .2, '#c9d1dc'); ifloorlight(x + .1, y + d + .1, w - .8, .6); }   // navette de chargement
+  } else if (t === 'fin') {
+    if (R) { irobot(x + w * .55, y + d * .45, 0, 1.05, PAL.ora); poly([IP(x + .1, y + d - .1, 0), IP(x + w - .1, y + d - .1, 0), IP(x + w - .1, y + d - .1, 1.6), IP(x + .1, y + d - .1, 1.6)], 'rgba(169,231,255,.22)', '#7fb0e6'); poly([IP(x + w - .1, y + .1, 0), IP(x + w - .1, y + d - .1, 0), IP(x + w - .1, y + d - .1, 1.6), IP(x + w - .1, y + .1, 1.6)], 'rgba(169,231,255,.18)', '#7fb0e6'); itower(x + w - .25, y + d - .25, 1.6, 2); }   // cellule vitrée robotisée
+    ihmi(x + w + .1, y + d - .6);
+  } else if (t === 'ess') {
+    ibox(x + .35, y + d - .05, 0, .9, .4, 1.6, '#24324a'); for (let k = 0; k < 3; k++) fL(x + .35, y + d - .05, .9, .4, 0, 1.6, .12, .88, .2 + k * .25, .38 + k * .25, ['#59c1ff', '#7cf0b0', '#ffb347'][k]);   // baie d'instrumentation
+    if (R) { irobot(x + w - .2, y + d - .6, 0, 1.05, PAL.ora, 1); ifence(x - .05, y - .05, w + .1, d + .55, 1.1); }
   }
 }
 const mdims = m => dims(m);
@@ -1782,7 +1870,7 @@ function drawIso() {
     const [w, d] = mdims(m), job = m.job ? J(m.job) : null;
     const n = m.q.length;
     if (n) { const c = n >= 4 ? PAL.bad : (n >= 2 ? PAL.warn : PAL.ok); ctx.globalAlpha = n >= 4 ? .18 + .12 * pulse : .16; itop(m.x - .25, m.y - .25, m.x + w + .25, m.y + d + .25, .02, c); ctx.globalAlpha = 1; itop(m.x - .25, m.y - .25, m.x + w + .25, m.y + d + .25, .021, null, c); }
-    add(m.x + m.y + w + d - .5, () => { imachine(m.t, m.x, m.y, w, d, job); beacon(m.x + w - .35, m.y + .35, HT[m.t], m.lock ? PAL.bad : (job ? PAL.ok : (m.q.length ? PAL.ora : '#9aa6ba'))); });
+    add(m.x + m.y + w + d - .5, () => { imachine(m.t, m.x, m.y, w, d, job, false, window.__gamPreview ? m.lvl : 0); beacon(m.x + w - .35, m.y + .35, HT[m.t], m.lock ? PAL.bad : (job ? PAL.ok : (m.q.length ? PAL.ora : '#9aa6ba'))); });
     if ((m.t === 'dem' || m.t === 'rem') && m.x > 5.5) add(m.x + m.y + d - 1, () => iplatform(m.x, m.y, d));
     if (!served(m)) add(m.x + m.y + w + d + 1, () => ilabel(m.x + w / 2, m.y + d / 2, HT[m.t] + 1.4, '⛔ non desservi par une allée', PAL.bad, PAL.bad));
     if (m.lock) add(m.x + m.y + w + d + .9, () => { for (const [a, b] of [[[m.x - .3, m.y + d + .3], [m.x + w + .3, m.y + d + .3]], [[m.x + w + .3, m.y - .3], [m.x + w + .3, m.y + d + .3]]]) { irail(a[0], a[1], b[0], b[1], 0, .8, '#d64545'); } ibadge(m.x + w / 2, m.y + d / 2, HT[m.t] + 1.2, '🔒', PAL.bad); });
@@ -1899,12 +1987,19 @@ function drawTrainTags(rec) {
     ctx.beginPath(); ctx.moveTo(sx - 4, y + h); ctx.lineTo(sx, y + h + 5); ctx.lineTo(sx + 4, y + h); ctx.fillStyle = risk ? '#d64545' : '#ffffff'; ctx.fill();
     TL_HITS.push({x: x - 4, y: y - 4, w: w + 8, h: h + 12, id: j.id});
   }
+  // train (ou lot) suivi : anneau pulsé au sol pour le retrouver d'un coup d'œil
+  if (followId != null) { const j = J(followId); const a = j && (jobAnchor(j, rec) || [j.px / T, j.py / T, 1]);
+    if (a) { const [sx, sy] = S2(a[0], a[1], 0), t = performance.now() / 1000, k = (t % 1.2) / 1.2, boost = typeof locAt !== 'undefined' && performance.now() - locAt < 4000 ? 1.4 : 1;
+      ctx.save(); ctx.lineWidth = 3; ctx.strokeStyle = '#ffd166'; ctx.shadowColor = '#ffd166'; ctx.shadowBlur = 12;
+      ctx.beginPath(); ctx.ellipse(sx, sy, 30 * icam.z * boost, 17 * icam.z * boost, 0, 0, 7); ctx.stroke();
+      ctx.globalAlpha = 1 - k; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(sx, sy, (30 + 30 * k) * icam.z * boost, (17 + 17 * k) * icam.z * boost, 0, 0, 7); ctx.stroke(); ctx.restore();
+      if (j.kind === 'part') { const [px, py] = S2(a[0], a[1], a[2] + .6), code = jcode(j); ctx.font = '800 10px system-ui'; const w = ctx.measureText(code).width + 14; ctx.fillStyle = '#ffd166'; rr(px - w / 2, py - 18, w, 16, 8); ctx.fill(); ctx.fillStyle = '#06122a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(code, px, py - 10); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; } } }
   ctx.restore();
 }
 function trainAt(sx, sy) {   // train posé sous le doigt (bâti, file, chariot)
   const rec = S.jobs.filter(x => ['arrive', 'ready', 'assigned', 'wait'].includes(x.state) && Math.abs(x.px - RECP[0]) < 1 && Math.abs(x.py - RECP[1]) < 1);
   let best = null, bd = 30;
-  for (const j of S.jobs) { if (j.kind !== 'train') continue; const a = jobAnchor(j, rec); if (!a) continue; const [ix, iy] = IP(a[0], a[1], Math.min(a[2], 1.2) * .5), x = (ix - icam.x) * icam.z, y = (iy - icam.y) * icam.z, d = Math.hypot(x - sx, y - sy); if (d < bd) { bd = d; best = j; } }
+  for (const j of S.jobs) { if (j.kind !== 'train' && !(j.kind === 'part' && j.state !== 'kit' && j.state !== 'gone')) continue; const a = jobAnchor(j, rec); if (!a) continue; const [ix, iy] = IP(a[0], a[1], Math.min(a[2], 1.2) * .5), x = (ix - icam.x) * icam.z, y = (iy - icam.y) * icam.z, d = Math.hypot(x - sx, y - sy); if (d < bd) { bd = d; best = j; } }
   return best;
 }
 function followStep() {   // la caméra accompagne le train suivi
@@ -1995,7 +2090,7 @@ function tap(sx, sy) {
   }
   const [ix, iy] = s2i(sx, sy), [fx, fy] = iso2tile(ix, iy), tx = Math.floor(fx), ty = Math.floor(fy);
   const th = TL_HITS.find(h => sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h); if (th) { openTrain(th.id); snd('click'); return; }
-  { const tj = trainAt(sx, sy); if (tj) { openTrain(tj.id); snd('click'); return; } }
+  { const tj = trainAt(sx, sy); if (tj) { if (tj.kind === 'part') openLot(tj.id); else openTrain(tj.id); snd('click'); return; } }
   const who = npcHit(ix, iy); if (who) { npcTap(who); return; }
   const m = hitMachineIso(ix, iy);
   if (m) { selected = m.id; openMachine(m.id); snd('click'); return; }
@@ -2074,7 +2169,7 @@ function planDiff() {
   ch.bad = plan.ms.filter(d => !planOk(d).ok);
   return ch;
 }
-function planApply() {
+function planApply() { if (!plan) return;
   const ch = planDiff(); if (!ch.n || ch.bad.length || S.money < ch.cost) return;
   S.money -= ch.cost; let wait = 0;
   for (const d of ch.add) { const c = buyCost(d.t); S.machines.push({id: S.nid++, t: d.t, x: d.x, y: d.y, r: d.r, lvl: 1, q: [], job: null, prog: 0, need: 0, util: 0, paid: c}); emit('built', d.t); }
@@ -2264,7 +2359,7 @@ function drawPlan() {
   // tutoriel : projecteur sur la zone chimique
   if (!S.tuto.done && S.tuto.step === 5) {
     const zc = ZONES.chem, p = .5 + .5 * Math.sin(performance.now() / 300);
-    ctx.fillStyle = 'rgba(2,10,25,.45)'; ctx.beginPath(); ctx.rect(-600, -600, WW + 1200, WH + 1200); ctx.rect(zc.x * T + zc.w * T, zc.y * T, -zc.w * T, zc.h * T); ctx.fill('evenodd');
+    ctx.fillStyle = 'rgba(2,10,25,.3)'; ctx.beginPath(); ctx.rect(-600, -600, WW + 1200, WH + 1200); ctx.rect(zc.x * T + zc.w * T, zc.y * T, -zc.w * T, zc.h * T); ctx.fill('evenodd');
     ctx.strokeStyle = `rgba(255,107,107,${.5 + .5 * p})`; ctx.lineWidth = 4; ctx.setLineDash([10, 6]); ctx.strokeRect(zc.x * T + 3, zc.y * T + 3, zc.w * T - 6, zc.h * T - 6); ctx.setLineDash([]);
   }
   if (chapSugg) drawChapPlan(z);
@@ -2396,8 +2491,10 @@ function propsHtml(d) {
   const impl = `<div class="grp">Implantation</div><div class="kv"><span>Zone</span><b>${zn}</b><span>Pont roulant</span><b>${inCrane ? 'oui' : 'non'}</b><span>Desserte</span><b class="${planServed(d) ? 'okc' : 'badc'}">${planServed(d) ? '✓ reliée aux allées' : '✗ non desservi'}</b></div>`;
   return head + imp + perf + flux + impl;
 }
+let tcsPrev = null;
 function planRefresh(live) {
   if (!build.on || !plan) return;
+  if (tutoChrome()) { const cs = tutoChromeState(); if (cs !== tcsPrev) { tcsPrev = cs; setTimeout(renderTuto); } }
   const ch = planDiff(), sd = selD(), lod = lodNow();
   // barre du haut
   $('pt-title').innerHTML = `💰 <b style="color:${S.money < Math.max(0, ch.cost) ? '#ff6b6b' : '#e9eff8'}">${fmt(S.money)}</b>${ch.n ? ` · ${ch.n} modif.${ch.cost > 0 ? ` → reste ${fmt(S.money - ch.cost)}` : ''}` : ''}`;   // budget de construction toujours visible
@@ -2451,7 +2548,7 @@ const PACT = {
   ptab: id => { PLAN.tab = id; planSel = null; PLAN.secHL = null; planRefresh(); snd('click'); return 'keep'; },
   layer: id => { PLAN.layers[id] = !PLAN.layers[id]; planSig = ''; planRefresh(); snd('click'); return 'keep'; },
   plod: () => { const o = ['auto', 'gro', 'moy', 'det']; PLAN.lod = o[(o.indexOf(PLAN.lod) + 1) % o.length]; planSig = ''; planRefresh(); snd('click'); return 'keep'; },
-  padd: t => { planAdd(t); return 'keep'; },
+  padd: t => { if (tutoChrome() && t === 'chrome') tutoChromeAdd(); else planAdd(t); return 'keep'; },
   desel: () => { planSel = null; planRefresh(); return 'keep'; },
   prot: () => { planRotate(); return 'keep'; },
   pdup: () => { const d = selD(); if (!d) return 'keep'; const n = findSpotD(d.t, d.x + dims(d)[0] + 1, d.y); planPush(); n.id = 'n' + (nid2++); n.lvl = 1; plan.ms.push(n); planSel = n.id; planRefresh(); snd('click'); return 'keep'; },
@@ -2468,11 +2565,21 @@ const PACT = {
   pselrow: id => { const d = plan.ms.find(x => String(x.id) === String(id)); if (d) { planSel = d.id; focusDraft(d); planRefresh(); } return 'keep'; },
   pshow: () => { const ms = S.mission; if (!ms) return 'keep'; const t = SHORT2T()[ms.a], d = plan.ms.find(x => x.t === t); if (d) { planSel = d.id; focusDraft(d); PLAN.layers.spag = true; planSig = ''; planRefresh(); } return 'keep'; },
 };
-function tutoChromeFocus() {   // tuto : la ligne de chromage est déjà posée dans la zone chimique, il reste à valider
-  const zc = ZONES.chem; let d = plan.ms.find(x => x.t === 'chrome');
-  if (!d) { d = findSpotD('chrome', zc.x + 4, zc.y + 2); d.id = 'n' + (nid2++); d.lvl = 1; plan.ms.push(d); }
-  planSel = d.id; planRefresh();
-  focusOn(zc.x + zc.w / 2 - 1.5, zc.y + zc.h / 2 - 1, .4, Math.min(1.1, innerWidth / ((zc.w + 6) * T)));
+function tutoChromeFocus() {   // tuto : rien n'est pré-posé ; on cadre la zone chimique et l'espace juste au-dessus
+  const zc = ZONES.chem; PLAN.tab = 'postes';
+  focusOn(zc.x + zc.w / 2 - 1.5, zc.y - 1, .36, Math.min(1, innerWidth / ((zc.w + 7) * T)));
+  cam.y = (zc.y - 5.6) * T - Math.max(230, innerHeight * .27) / cam.z; clampCam();   // le poste posé au-dessus de la zone reste sous la bulle d'Andréas
+}
+const tutoChrome = () => !S.tuto.done && S.tuto.step === 5 && build.on && plan;
+function tutoChromeDraft() { return plan ? plan.ms.find(x => x.t === 'chrome' && !realM(x)) : null; }
+function tutoChromeState() {   // pick : choisir la carte · drag : la glisser en zone chimique · ok : valider
+  const d = tutoChromeDraft(); if (!d) return 'pick';
+  return planOk(d).ok ? 'ok' : 'drag';
+}
+function tutoChromeAdd() {   // posée volontairement hors zone (travée du pont roulant, juste au-dessus) : le joueur la glisse lui-même
+  const ex = tutoChromeDraft(); if (ex) { planSel = ex.id; planRefresh(); return; }
+  const zc = ZONES.chem; planPush(); const d = {t: 'chrome', x: zc.x + 3, y: zc.y - 5, r: 0, id: 'n' + (nid2++), lvl: 1};
+  plan.ms.push(d); planSel = d.id; snd('click'); planRefresh(); renderTuto();
 }
 
 // ---------- vue spaghetti d'un train livré : le tracé réel de chaque lot ----------
@@ -2565,6 +2672,7 @@ function offerCard(o) {
       <div class="bar ${L1.pct > 100 ? 'r' : (L1.pct > 85 ? 'y' : 'g')}" style="margin:6px 0 4px"><i style="width:${Math.min(100, isFinite(L1.pct) ? L1.pct : 100)}%"></i></div>
       <div class="xs mut">${!isFinite(L1.pct) ? (o.tuto ? `Il manque une ligne de <b>${MT[L1.t].short.toLowerCase()}</b> : on l’installera ensemble au bon moment.` : `<b class="bad">Poste manquant : ${MT[L1.t].short}</b>. Ce contrat ne pourra pas être tenu sans lui.`) : (L1.pct > 85 && add ? `Goulot prévu : <b style="color:#ffcf6e">${MT[L1.t].short}</b>. Un 2ᵉ poste ou une amélioration ramènerait la charge à ${pctTxt(add.pct)}.` : `Goulot : ${L1.t ? MT[L1.t].short : '–'}. Capacité suffisante.`)}</div></div>
     ${!o.tuto && L1.pct > 85 && isFinite(L1.pct) ? `<button class="btn alt" data-a="chargeoff" data-id="${o.id}" style="margin-top:8px;width:100%">📊 Voir la charge avec cette offre</button>` : ''}
+    ${pc && o.progs.length === 1 ? (exchOk(o) ? `<div class="exch"><div class="row sb"><b>🔁 Échange direct</b><b class="okc">+${fmt(exchPay(o) * o.n)} tout de suite</b></div><div class="xs" style="margin:4px 0 6px;line-height:1.4">Le client reçoit ${o.n > 1 ? o.n + ' rotables révisés' : 'un rotable révisé'} <b>aujourd’hui</b>${o.type === 'urg' ? ' (prime d’urgence +20 %)' : ''}. Son train arrive, est révisé sans échéance, puis <b>retourne au stock</b>.</div><div class="xs mut">Stock ${PROGS[o.progs[0]].name} : ${S.stock[o.progs[0]]} → ${S.stock[o.progs[0]] - o.n}</div><button class="btn" data-a="exchoff" data-id="${o.id}" style="margin-top:8px;width:100%">Échanger maintenant</button></div>` : ((S.stock[o.progs[0]] || 0) > 0 ? `<div class="xs mut" style="margin-top:8px">🔁 Échange direct impossible : ${S.stock[o.progs[0]]} rotable ${PROGS[o.progs[0]].name} en stock pour ${o.n} trains.</div>` : '')) : ''}
     <div class="btns">${o.tuto ? '' : `<button class="btn alt" data-a="decline" data-id="${o.id}">Décliner</button>`}<button class="btn" data-a="sign" data-id="${o.id}">${pc ? 'Accepter la commande' : 'Signer le contrat'}</button></div></div>`;
 }
 let ctab = 'cur';
@@ -2579,8 +2687,9 @@ function panelContrats() {
     : '<div class="card lockc"><h3>Satisfaction clients</h3><div class="xs mut" style="margin-top:4px">Se débloque au niveau 2 : chaque compagnie aura sa jauge, qui fait évoluer ses contrats.</div></div>';
   if (ctab === 'liv') return tabs + (S.history.length ? S.history.map(h => `<div class="card"><i class="bar-l" style="background:${h.client ? CLIENTS[h.client].col : '#8ea2c4'}"></i><div class="row sb"><b>${h.client ? CLIENTS[h.client].name : 'Stock'}</b><span class="stars-s">${'★'.repeat(h.ns || 0)}<i>${'★'.repeat(3 - (h.ns || 0))}</i></span></div><div class="xs mut">${PROGS[h.prog].name} · livré J${Math.floor(h.done) + 1} · TAT ${Math.round(h.done - h.created)} / ${h.tat} j · ${h.late ? '<b class="bad">retard</b>' : 'à l’heure'} · +${fmt(h.pay)}</div><div class="btns"><button class="btn alt" data-a="report" data-id="${h.id}">Voir le rapport de révision</button></div></div>`).join('') : '<div class="card sm mut">Aucun train livré pour l’instant. Chaque livraison ajoute ici son rapport de révision.</div>');
   if (ctab === 'off') return tabs + head + (S.offers.map(offerCard).join('') || '<div class="card sm mut">Pas d’appel d’offres pour le moment. De nouveaux clients se présentent régulièrement, et un client satisfait propose de renouveler son contrat.</div>');
-  let h = tabs + head;
+  let h = tabs;
   if (S.decisions.length) h += '<h4>Décisions en attente</h4>' + S.decisions.map(id => { const j = J(id); if (!j) return ''; return `<div class="card sel"><div class="row sb"><h3>Fissure détectée</h3><span class="tag t-aog">Contrôle</span></div><div class="sm mut">${j.client ? CLIENTS[j.client].name + ' · ' : ''}${PROGS[j.prog].name}</div><div class="btns"><button class="btn" data-a="opendec" data-id="${id}">Décider</button></div></div>`; }).join('');
+  h += trainsCard() + head;
   h += act.map(contractCard).join('') || `<div class="card sm mut">Aucun contrat en cours. Ouvre l’onglet <b>Appels d’offres</b> pour en signer un.</div>`;
   const old = S.contracts.filter(c => c.status !== 'actif').slice(-4).reverse(); if (old.length) h += '<h4>Contrats terminés</h4>' + old.map(contractCard).join('');
   h += '<h4>Stock d’échange (rotables)</h4><div class="card"><div class="xs mut" style="margin-bottom:4px">Un rotable sert une AOG tout de suite, ou remplace un train dont la pièce manque (échange standard).</div>' + PK.filter(k => S.unlocked[k]).map(k => { const c = Math.round(PROGS[k].price * .8); return `<div class="row sb" style="margin:5px 0"><div><b class="sm">${PROGS[k].name}</b><div class="xs mut">${S.stock[k] || 0} en stock</div></div><button class="btn alt" style="flex:none;min-height:34px;padding:6px 10px" data-a="buystock" data-id="${k}" data-cost="${c}">Acheter · ${fmt(c)}</button></div>`; }).join('') + '</div>';
@@ -2631,6 +2740,11 @@ function panelProgression() {
   let h = `<div class="card"><div class="row sb"><h3>Atelier niveau ${alv}</h3><span class="tag t-cad">${S.pts || 0} pt d’amélioration</span></div>
     ${alv < 5 ? `<div class="bar" style="margin:8px 0 4px"><i style="width:${Math.min(100, (xp - prev) / (nx - prev) * 100)}%"></i></div><div class="xs mut">${Math.round(xp)} / ${nx} xp · prochain : <b style="color:var(--acc2)">${LVINFO[alv + 1].d}</b></div>` : '<div class="xs mut" style="margin-top:4px">Niveau maximal de l’atelier. La suite dépend de toi… et d’Andréas.</div>'}
     <div class="xs mut" style="margin-top:4px">Chaque livraison rapporte de l’expérience : 40 xp + 25 xp par étoile.</div></div>`;
+  if (!S.retired && (S.tuto.done)) { const ser = Math.min(6, S.serene || 0), a = tatAvg(), sa = satAvg(), n = tatCount();
+    h += `<div class="card"><div class="row" style="gap:10px">${AVATAR(18, 'andreas')}<div><h3>Le départ d’Andréas</h3><div class="xs mut">6 mois sereins d’affilée et il range son casque</div></div></div>
+      <div class="g6">${[0, 1, 2, 3, 4, 5].map(i => `<i class="${i < ser ? 'd' : ''}"></i>`).join('')}</div>
+      <div class="kv"><span>TAT moyen ≤ 45 j</span><b class="${a != null && a <= 45 ? 'ok' : 'bad'}">${a == null ? '–' : Math.round(a) + ' j'} ${a != null && a <= 45 ? '✓' : '✗'}</b><span>Satisfaction ≥ 70</span><b class="${sa == null || sa >= 70 ? 'ok' : 'bad'}">${sa == null ? '–' : Math.round(sa)} ${sa == null || sa >= 70 ? '✓' : '✗'}</b><span>Au moins 3 trains livrés (3 mois)</span><b class="${n >= 3 ? 'ok' : 'bad'}">${n} ${n >= 3 ? '✓' : '✗'}</b></div>
+      <div class="xs mut" style="margin-top:6px">${ser >= 5 ? '<b class="wc">Dernier mois !</b> Tiens le cap jusqu’au bilan.' : (ser ? `Encore ${6 - ser} mois comme ça.` : 'Le compteur démarre au premier mois qui remplit les trois conditions.')} Un mois raté remet le compteur à zéro.</div></div>`; }
   h += objHtml();
   h += '<div class="card">' + [1, 2, 3, 4, 5].map(i => `<div class="lv ${i < alv ? 'done' : (i === alv ? 'now' : 'lock')}"><div class="dot">${i < alv ? '✓' : i}</div><div><b>Niv. ${i} · ${LVINFO[i].n}</b><p>${LVINFO[i].d}</p></div></div>`).join('') +
     `<div class="lv ${S.retired ? 'done' : 'lock'}"><div class="dot">★</div><div><b>${S.retired ? 'Directeur de site' : '???'}</b><p>${S.retired ? 'Andréas profite de son potager' : '« Un jour, peut-être… » — Andréas'}</p></div></div></div>`;
@@ -2667,7 +2781,7 @@ function panelMenu() {
   <h4>À propos</h4><div class="card sm mut">GearLine MRO · version ${VERSION} (contrats, progression, suivi des trains, mode plan). Univers, compagnies et personnages fictifs. Procédés simplifiés.</div>`;
 }
 function sigPanel() {
-  if (tab === 'contrats') return 'c' + ctab + S.history.length + '|' + S.contracts.map(c => c.id + c.status + c.launched + c.done).join() + '|' + S.offers.map(o => o.id).join() + '|' + S.decisions.join() + '|' + PK.map(k => (S.stock[k] || 0) + (S.unlocked[k] ? 'u' : '')).join() + '|' + S.jobs.length + '|' + CK.map(k => Math.round(S.rep[k])).join() + '|' + S.machines.map(m => m.t + m.lvl).join() + S.alv;
+  if (tab === 'contrats') return 'c' + ctab + S.history.length + (ctab === 'cur' ? '|' + trainsAllOpen + trainsAll().map(j => j.id + j.state + (j.ops[0] || '') + (j.waitKind || '') + Math.round((jRisk(j) || {}).margin / 5 || 0)).join() : '') + '|' + S.contracts.map(c => c.id + c.status + c.launched + c.done).join() + '|' + S.offers.map(o => o.id).join() + '|' + S.decisions.join() + '|' + PK.map(k => (S.stock[k] || 0) + (S.unlocked[k] ? 'u' : '')).join() + '|' + S.jobs.length + '|' + CK.map(k => Math.round(S.rep[k])).join() + '|' + S.machines.map(m => m.t + m.lvl).join() + S.alv;
   if (tab === 'produits') return 'p' + PK.map(k => (S.unlocked[k] ? 1 : 0) + (S.audits[k] ? 'a' + Math.floor(S.day) : '') + JSON.stringify(reqStatus(k)?.items.map(i => i.ok))).join();
   if (tab === 'menu') return 'm' + S.sound + S.stats.delivered + '|' + S.alv + '|' + Math.round(S.xp || 0) + '|' + (S.pts || 0) + JSON.stringify(S.tree) + (S.obj ? S.obj.map(o => objState(o).v).join() : '') + (S.pal || 0) + Math.floor(S.day / 30) + JSON.stringify(S.rec);
   return '';
@@ -3002,6 +3116,32 @@ function openDeliver(hid) {   // le moment de récompense : étoiles, série, sa
     ${tip ? `<div class="row" style="gap:8px;background:var(--card2);border-radius:12px;padding:7px 9px;margin-bottom:10px">${AVATAR(15, 'mickael')}<div class="xs"><b>Mickael</b> · ${tip.t}. ${tip.d}</div></div>` : ''}
     <div class="btns"><button class="btn alt" data-a="report" data-id="${h.id}">Voir le rapport</button><button class="btn" data-a="delivok">Continuer ▸</button></div>`);
 }
+// Contrats ▸ En cours : où sont mes trains ? (les plus en risque d'abord, 📍 pour les retrouver sur la carte)
+let trainsAllOpen = false, locList = [];
+function trainsSorted() { return trainsAll().map(j => ({j, st: jstat(j), rk: jRisk(j)})).sort((a, b) => (a.rk ? a.rk.margin : 999) - (b.rk ? b.rk.margin : 999)); }
+function trainsCard() {
+  const L = trainsSorted(); if (!L.length) return '';
+  const N = trainsAllOpen ? L.length : Math.min(6, L.length);
+  return `<h4>Trains dans l’atelier (${L.length})</h4><div class="card tlist"><div class="xs mut" style="margin-bottom:4px">Les plus en risque d’abord · 📍 pour le voir sur la carte</div>` + L.slice(0, N).map(({j, st, rk}) => {
+    const o = jOrder(j), cl = j.client ? CLIENTS[j.client].name : 'Stock';
+    return `<div class="trow2"><i style="background:${ucol(j)}"></i><div class="tc2"><b class="${!rk ? '' : (rk.margin < 0 ? 'badc' : (rk.margin < 15 ? 'wc' : ''))}">${jcode(j).split('·').slice(0, 2).join('·')}</b> <span class="xs mut">${PROGS[j.prog].name} · ${cl}</span><div class="xs"><span style="color:${st.c}">${st.ic} ${st.t}</span><span class="mut"> · ${!rk ? 'rejoint le stock' : (rk.margin >= 0 ? 'marge ' + Math.round(rk.margin) + ' j' : '<b class="badc">retard ≈ ' + Math.round(-rk.margin) + ' j</b>')}</span></div></div><button class="btn alt loc" data-a="locate" data-id="${j.lots ? 'w' + j.wo : j.id}">📍 Voir</button></div>`; }).join('') +
+    (L.length > 6 ? `<button class="btn alt" style="margin-top:6px" data-a="tlall">${trainsAllOpen ? 'Réduire' : `Voir les ${L.length - 6} autres`}</button>` : '') + '</div>';
+}
+function locTarget(key) {   // train entier, ou lot le plus en retard d'un train démonté (mode Réaliste)
+  if (typeof key === 'string' && key[0] === 'w') { const wo = +key.slice(1), ps = S.jobs.filter(p => p.kind === 'part' && p.wo === wo && p.state !== 'kit' && p.state !== 'gone');
+    if (!ps.length) { const t = S.jobs.find(x => x.kind === 'train' && x.wo === wo); return t ? t.id : null; }
+    return ps.map(p => ({p, e: jEta(Object.assign({}, p, {ops: p.ops.filter(o => o !== 'rem')}))})).sort((a, b) => b.e - a.e)[0].p.id; }
+  const j = J(+key); if (j) return j.id;
+  return null;
+}
+function locate(key) {
+  const id = locTarget(key); if (id == null) { toast('Ce train vient de changer d’état : rouvre la liste'); return; }
+  locList = trainsSorted().map(({j}) => (j.lots ? 'w' + j.wo : String(j.id)));
+  locKey = String(key); setTab('usine'); closeSheet(); followId = id; locAt = performance.now(); if (icam.z < .9) icam.z = 1;
+  const j = J(id); if (j && j.kind === 'part') openLot(id); else if (j) openTrain(id);
+}
+let locKey = null, locAt = 0;
+function locNext() { if (!locList.length) return; const i = locList.indexOf(locKey); for (let k = 1; k <= locList.length; k++) { const key = locList[(i + k) % locList.length]; if (locTarget(key) != null) { locate(key); return; } } }
 function openTrains() {   // liste de suivi : les trains les plus en risque d'abord
   const L = trainsAll().map(j => ({j, st: jstat(j), rk: jRisk(j)})).sort((a, b) => (a.rk ? a.rk.margin : 999) - (b.rk ? b.rk.margin : 999));
   openSheet('trains', `<div class="row sb"><h3>🚂 Trains en atelier</h3><span class="xs mut">${L.length} train${L.length > 1 ? 's' : ''}</span></div><div class="xs mut" style="margin:2px 0 6px">Classés par marge sur l’échéance. Touche un train pour le suivre.</div>` +
@@ -3011,18 +3151,21 @@ function openTrains() {   // liste de suivi : les trains les plus en risque d'ab
 }
 function trainActions(j) {   // actions possibles sur un train bloqué ou en retard
   const A = [], o = jOrder(j), sz = PROGS[j.prog].size, m = S.machines.find(x => x.q.includes(j.id) || x.job === j.id);
+  const part = j.kind === 'part', rk = jRisk(j), late = rk && rk.margin < 15;
   if (j.state === 'wait' && j.waitKind === 'piece') {
     const rem = Math.max(0, j.waitUntil - S.day);
     if (rem > 6 && !j.expr) A.push({id: 'expr', who: 'arnaud', t: 'Commande express de la pièce', s: `Arnaud relance le fournisseur : pièce sous 5 j au lieu de ${Math.ceil(rem)} j.`, cost: Math.round(2 + rem * .25 * sz)});
-    if (o && (S.stock[j.prog] || 0) > 0) A.push({id: 'exch', who: 'arnaud', t: 'Échange standard', s: `Le client reçoit tout de suite un rotable du stock (${S.stock[j.prog]} dispo, marge −10 %). Ce train rejoindra le stock.`, cost: 0});
-    else if (o) A.push({id: 'none', who: 'arnaud', t: 'Échange standard impossible', s: `Aucun rotable ${PROGS[j.prog].name} en stock.`, cost: 0, off: true});
   }
+  if (o && !j.urgent) A.push({id: 'urg', who: chief(), t: part ? 'Passer le train en urgence' : 'Passer en urgence', s: `${part ? 'Tous ses lots passent' : 'Il passe'} devant les autres dans chaque file, et ses attentes de lancement sont divisées par deux.`, cost: Math.round(2 + 3 * sz)});
+  if (o && (S.stock[j.prog] || 0) > 0) A.push({id: 'exch', who: 'arnaud', t: 'Échange standard', s: `Le client reçoit tout de suite un rotable du stock (${S.stock[j.prog]} dispo, marge −10 %, livraison à l’heure). ${part ? 'Tous les lots de ce train' : 'Ce train'} rejoindront le stock après révision.`, cost: 0, hot: late});
+  else if (o && (late || (j.state === 'wait' && j.waitKind === 'piece'))) A.push({id: 'none', who: 'arnaud', t: 'Échange standard impossible', s: `Aucun rotable ${PROGS[j.prog].name} en stock (Menu ▸ Stocks pour en acheter).`, cost: 0, off: true});
   if (j.state === 'wait' && j.waitKind === 'adm') { const rem = Math.max(0, j.waitUntil - S.day); if (rem > 3 && !j.fastL) A.push({id: 'lanc', who: 'vincent', t: 'Lancement prioritaire', s: `Le dossier passe en priorité : ${Math.ceil(rem)} j → ${Math.ceil(rem * .25)} j.`, cost: Math.round(1 + rem * .2)}); }
-  if (j.state === 'queue' && !j.prio && m && m.q.indexOf(j.id) > 0) A.push({id: 'prio', who: chief(), t: 'Passer en tête de file', s: `Gratuit, mais les ${m.q.indexOf(j.id)} train(s) devant attendront plus longtemps.`, cost: 0});
+  if (j.state === 'queue' && !j.prio && m && m.q.indexOf(j.id) > 0) A.push({id: 'prio', who: chief(), t: 'Passer en tête de file', s: `Gratuit, mais ${part ? 'les' : 'les'} ${m.q.indexOf(j.id)} ${part ? 'lot(s)' : 'train(s)'} devant attendront plus longtemps.`, cost: 0});
   if (j.state === 'decide') A.push({id: 'dec', who: 'pascal', t: 'Décider maintenant', s: 'Le contrôle CND attend ta décision.', cost: 0});
   if (j.missing) A.push({id: 'build', who: chief(), t: `Construire : ${MT[OP2MT[j.missing]].short}`, s: 'Aucun poste disponible pour l’opération suivante.', cost: 0});
   if (j.waitLift) A.push({id: 'lift', who: chief(), t: S.mode === 'realiste' ? 'Acheter un chariot à lots' : 'Acheter un chariot élévateur', s: S.mode === 'realiste' ? 'Des lots attendent qu’un chariot se libère.' : 'Le train attend qu’un chariot se libère.', cost: liftCost()});
   if (m && S.day < (m.down || 0)) A.push({id: 'repair', who: chief(), t: `Réparation express · ${MT[m.t].short}`, s: `Le poste est en panne encore ${Math.ceil(m.down - S.day)} j.`, cost: Math.round(MT[m.t].cost * .4)});
+  if (late) A.sort((a, b) => (b.hot ? 1 : 0) - (a.hot ? 1 : 0));
   return A;
 }
 function diagFor(kind, op) {   // situation isolée ou problème récurrent ? (10 derniers trains livrés)
@@ -3041,6 +3184,21 @@ function diagHtml(kind, op) {
   else if (kind === 'lift') { t = `${d.n} des ${d.N} derniers trains ont attendu un chariot (moy. ${Math.round(d.avg)} j).`; if (d.lvl !== 'iso') { t += ' Ajoute un chariot, ou rapproche les postes (calque spaghetti du plan).'; btn = '<button class="btn alt" data-a="pfocus" data-id="">Ouvrir le plan</button>'; } }
   return `<div class="diag ${d.lvl}"><b>Mickael · ${tag}</b><div style="margin-top:3px">${t}${d.lvl === 'iso' ? ' L’action ponctuelle suffit.' : ''}</div>${btn ? `<div class="btns" style="margin-top:6px">${btn}</div>` : ''}</div>`;
 }
+const woJobs = j => (j.kind === 'part' ? S.jobs.filter(x => x.kind === 'part' && x.wo === j.wo && x.state !== 'gone') : [j]);
+function locNav() { return locList.length > 1 ? `<button class="btn alt" data-a="locnext">Suivant ›</button>` : ''; }
+function openLot(id) {   // fiche d'un lot (mode Réaliste) : où il en est, ce qu'il retarde, et comment le débloquer
+  const p = J(id); if (!p || p.kind !== 'part') return; followId = p.id;
+  const L = lotOf(p), st = jstat(p), o = jOrder(p), k = S.kits && S.kits[p.wo], v = lotsTrains().find(x => x.wo === p.wo), rk = v ? jRisk(v) : null;
+  const eta = p.state === 'kit' ? 0 : jEta(Object.assign({}, p, {ops: p.ops.filter(x => x !== 'rem')}));
+  const others = S.jobs.filter(x => x.kind === 'part' && x.wo === p.wo && x.state !== 'kit' && x.id !== p.id).map(x => jEta(Object.assign({}, x, {ops: x.ops.filter(q => q !== 'rem')})));
+  const crit = eta > 0 && others.every(e => e <= eta), A = trainActions(p);
+  openSheet('lot', `<div class="row sb"><div class="row" style="gap:8px"><i style="width:8px;height:30px;border-radius:4px;background:${LOTC[L.k]}"></i><div><h3>${L.n} · ${jcode(p).split('·').slice(0, 2).join('·')}</h3><div class="xs mut">${p.client ? CLIENTS[p.client].name : 'Stock d’échange'} · ${PROGS[p.prog].name}${p.urgent ? ' · <b class="badc">urgent</b>' : ''}</div></div></div><span class="tag" style="background:${st.c}33;color:${st.c}">${st.ic} ${st.t}</span></div>
+    <div class="kv" style="margin-top:10px"><span>Au kitting</span><b>${p.state === 'kit' ? '✓ arrivé' : 'dans ≈ ' + Math.round(eta) + ' j'}</b><span>Kit du train</span><b>${k ? k.got.length : 0}/${LOTS.length} lots</b>${rk ? `<span>Marge du train</span><b class="${rk.margin < 0 ? 'badc' : (rk.margin < 15 ? 'wc' : 'okc')}">${rk.margin >= 0 ? '+' : '−'}${Math.abs(Math.round(rk.margin))} j</b>` : ''}</div>
+    ${crit ? '<div class="xs" style="margin-top:6px;color:var(--warn)">⚠ C’est le lot le plus long : le remontage du train l’attendra.</div>' : ''}
+    ${A.length ? `<div class="grp" style="margin-top:10px">Que faire ?</div><div class="acts">${A.map(a => `<div class="act">${AVATAR(15, a.who)}<div class="ad"><b>${a.t}</b><div>${a.s}</div></div>${a.off ? '' : `<button class="btn" data-a="tact" data-id="${p.id}" data-c="${a.id}" ${a.cost ? `data-cost="${a.cost}"` : ''}>${a.cost ? fmt(a.cost) : 'OK'}</button>`}</div>`).join('')}</div>` : ''}
+    <div class="btns"><button class="btn alt" data-a="kitv" data-id="${p.wo}">🧩 Tous les lots</button>${locNav()}</div>`);
+  liveUpdate($('sheet'));
+}
 function openTrain(id) {   // fiche d'un train : où il en est, prévision, actions et diagnostic
   const j = J(id); if (!j) return; const st = jstat(j), rk = jRisk(j), o = jOrder(j);
   followId = j.id;   // la vue suit le train dès qu'on le sélectionne
@@ -3054,10 +3212,10 @@ function openTrain(id) {   // fiche d'un train : où il en est, prévision, acti
     ${A.length ? `<div class="grp" style="margin-top:10px">Que faire ?</div><div class="acts">${A.map(a => `<div class="act">${AVATAR(15, a.who)}<div class="ad"><b>${a.t}</b><div>${a.s}</div></div>${a.off ? '' : `<button class="btn" data-a="tact" data-id="${j.id}" data-c="${a.id}" ${a.cost ? `data-cost="${a.cost}"` : ''}>${a.cost ? fmt(a.cost) : 'OK'}</button>`}</div>`).join('')}</div>` : ''}
     ${diagHtml(kind, j.ops[0])}
     <div class="grp" style="margin-top:10px">Parcours</div><div class="steps2">${steps}</div>
-    <div class="btns"><button class="btn" data-a="tfollow" data-id="${j.id}">🎥 Suivre ce train</button></div>`);
+    <div class="btns"><button class="btn" data-a="tfollow" data-id="${j.id}">🎥 Suivre ce train</button>${locNav()}</div>`);
   liveUpdate($('sheet'));
 }
-const VERSION = '3.4', VER_KEY = 'gearline-mro-ver', OLD_KEYS = ['gearline-mro-v3a', 'gearline-mro-v3', 'gearline-mro-v2'];
+const VERSION = '3.5', VER_KEY = 'gearline-mro-ver', OLD_KEYS = ['gearline-mro-v3a', 'gearline-mro-v3', 'gearline-mro-v2'];
 function checkVersion() {   // première ouverture d'une nouvelle version : on explique ce qui change
   let seen = null, old = false; try { seen = localStorage.getItem(VER_KEY); old = OLD_KEYS.some(k => localStorage.getItem(k)); localStorage.setItem(VER_KEY, VERSION); } catch (e) {}
   if (seen === VERSION) return;
@@ -3065,7 +3223,13 @@ function checkVersion() {   // première ouverture d'une nouvelle version : on e
   if (old) try { for (const k of OLD_KEYS) localStorage.removeItem(k); } catch (e) {}
 }
 function openNews(fromOld) {
-  const L = [['🧩', 'Mode Réaliste (bêta)', 'Au démontage, le train devient 5 lots (tige, caisson, axes, supports, pièces simples), chacun avec son parcours, puis ils se retrouvent au kitting avec un kit de composants du magasin. Choix dans Menu ▸ Mode de jeu : chaque mode a sa propre sauvegarde.'],
+  const L = [['📍', 'Retrouver un train', 'Contrats ▸ En cours liste les trains de l’atelier, les plus en retard d’abord. « 📍 Voir » centre la caméra dessus (ou sur son lot le plus en retard en Réaliste) et ouvre sa fiche pour agir : tête de file, urgence, échange standard. « Suivant » passe au train d’après. En Réaliste, toucher un lot sur la carte ouvre aussi sa fiche.'],
+    ['🔁', 'Échange direct', 'Une commande isolée ou urgente peut être servie tout de suite par un rotable du stock (+20 % si urgente). Le train du client est révisé ensuite et rejoint le stock.'],
+    ['🐢', 'Menus plus calmes', 'Quand un menu ou une fiche est ouvert, le jeu passe en ×1 ; ta vitesse revient à la fermeture.'],
+    ['🧾', 'Nouvel agrément, nouveaux clients', 'Dès qu’un programme est agréé, un client te propose un contrat dessus.'],
+    ['🌱', 'Le départ d’Andréas se prépare', 'Une jauge (Menu ▸ Progression) compte les mois sereins. La scène met le jeu en pause… en musique.'],
+    ['🎓', 'Tutoriel du chromage', 'Tu installes toi-même la ligne de chromage : choisir le poste, le placer en zone chimique, valider.'],
+    ['🧩', 'Mode Réaliste (bêta)', 'Au démontage, le train devient 5 lots (tige, caisson, axes, supports, pièces simples), chacun avec son parcours, puis ils se retrouvent au kitting avec un kit de composants du magasin. Choix dans Menu ▸ Mode de jeu : chaque mode a sa propre sauvegarde.'],
     ['⏩', 'Nouvelles vitesses', '×1 = vitesse réelle des chariots (pour observer), puis ×4, ×8 (l’ancien ×1) et ×16. Ton ancien ×4 devient ×16.'],
     ['🎓', 'Démarrage plus doux', 'Le tutoriel suit le train à la caméra (camion, chariot, contrôle). Ensuite, des chapitres courts arrivent au bon moment : les allées, l’encours, la charge.'],
     ['🚂', 'Encours conseillé', 'La pastille 🚂 indique combien de trains ton atelier peut porter sereinement, en vert, orange ou rouge. Touche-la pour comprendre et agir.'],
@@ -3150,24 +3314,31 @@ const ACT = {
   build: () => { build.on ? exitBuild() : enterBuild(); snd('click'); },
   exitbuild: () => exitBuild(),
   trains: () => openTrains(),
+  locate: id => locate(id),
+  locnext: () => locNext(),
+  tlall: () => { trainsAllOpen = !trainsAllOpen; panelSig = ''; },
   train: id => openTrain(+id),
   tfollow: id => { followId = +id; closeSheet(); if (icam.z < .9) icam.z = 1; },
-  finfo: () => { if (followId != null) openTrain(followId); },
-  fstop: () => { followId = null; },
+  finfo: () => { const j = followId != null ? J(followId) : null; if (!j) return; if (j.kind === 'part') openLot(j.id); else openTrain(j.id); },
+  fstop: () => { followId = null; locList = []; },
   pfocus: t => { closeSheet(); enterBuild(); const d = t && plan && plan.ms.find(x => x.t === t); if (d) { planSel = d.id; focusDraft(d); } else PLAN.layers.spag = true; planSig = ''; planRefresh(); return 'keep'; },
   tact: (id, el) => { const j = J(+id); if (!j) return; const c = el.dataset.c, cost = +(el.dataset.cost || 0); if (cost && S.money < cost) return;
     const m = S.machines.find(x => x.q.includes(j.id) || x.job === j.id);
     if (c === 'expr') { S.money -= cost; j.expr = true; j.waitUntil = Math.min(j.waitUntil, S.day + 5); toast(`📦 Arnaud : « Pièce en express, arrivée sous 5 jours. »`, 'good'); }
-    else if (c === 'exch') { const o = jOrder(j); if (!o || !(S.stock[j.prog] > 0)) return; S.stock[j.prog]--; deliverExchange(o); j.toStock = true; j.oid = null; j.client = null; toast('🔁 Échange standard : le client est servi, ce train rejoindra le stock', 'good'); }
+    else if (c === 'exch') { const o = jOrder(j); if (!o || !(S.stock[j.prog] > 0)) return; S.stock[j.prog]--; deliverExchange(o);
+      for (const x of woJobs(j)) { x.toStock = true; x.oid = null; x.client = null; } const k = j.wo != null && S.kits && S.kits[j.wo]; if (k) { k.base.toStock = true; k.base.oid = null; k.base.client = null; }
+      toast('🔁 Échange standard : le client est servi, ce train rejoindra le stock', 'good'); snd('cash'); }
+    else if (c === 'urg') { S.money -= cost; for (const x of woJobs(j)) x.urgent = true; const k = j.wo != null && S.kits && S.kits[j.wo]; if (k) k.base.urgent = true;
+      for (const mm of S.machines) mm.q.sort((x, y) => prio(J(y)) - prio(J(x))); toast(`🚨 ${jcode(j).split('·').slice(0, 2).join('·')} passe en urgence`, 'good'); }
     else if (c === 'lanc') { S.money -= cost; j.fastL = true; j.waitUntil = S.day + Math.max(0, j.waitUntil - S.day) * .25; toast('📋 Vincent : « Dossier traité en priorité. »', 'good'); }
     else if (c === 'prio') { j.prio = 2; if (m) m.q.sort((x, y) => prio(J(y)) - prio(J(x))); toast('⏫ Train passé en tête de file'); }
     else if (c === 'dec') { openDecision(j.id); return; }
-    else if (c === 'build') { const t = OP2MT[j.missing]; closeSheet(); enterBuild(); planAdd(t); return 'keep'; }
+    else if (c === 'build') { const t = OP2MT[j.missing]; closeSheet(); enterBuild(); if (S.tuto.done) planAdd(t); return 'keep'; }
     else if (c === 'lift') { ACT.buylift(); }
     else if (c === 'repair' && m) { S.money -= cost; m.down = S.day + 3; m.slow = 0; toast(`🔧 ${MT[m.t].name} : réparation express, reprise sous 3 jours`, 'good'); }
-    snd('click'); openTrain(j.id); },
+    snd('click'); if (j.kind === 'part') openLot(j.id); else openTrain(j.id); },
   closepanel: () => setTab('usine'),
-  closesheet: () => { if (sheetKind === 'train') followId = null; closeSheet(); selected = null; },
+  closesheet: () => { if (sheetKind === 'train' || sheetKind === 'lot') followId = null; closeSheet(); selected = null; },
   speed: id => { setSpeed(+id); snd('click'); emit('speed', +id); if (!S.tuto.done && S.tuto.step >= 3) tdHold = performance.now() + 20000; },
   notif: id => { S.opts.notif = id; panelSig = ''; snd('click'); },
   charge: () => { chargeOpen = null; openCharge(); },
@@ -3175,7 +3346,7 @@ const ACT = {
   spagonly: k => { if (!spagV) return 'keep'; spagV.only = spagV.only === k ? null : k; spagUI(); return 'keep'; },
   spagback: () => { const hid = spagV && spagV.hid; if (spagV) PLAN.lod = spagV.lod || 'auto'; spagV = null; document.body.classList.remove('spagview'); spagUI(); exitBuild(); if (hid != null) setTimeout(() => openReportH(hid), 60); return 'keep'; },
   kitv: wo => { openKit(+wo); return 'keep'; },
-  lotview: id => { const p = J(+id); if (!p) return 'keep'; closeSheet(); if (tab !== 'usine') setTab('usine'); focusOn(p.px / T - 1.5, p.py / T - 1.5, .5, 1.6); return 'keep'; },
+  lotview: id => { const p = J(+id); if (!p) return 'keep'; if (tab !== 'usine') setTab('usine'); if (icam.z < 1.2) icam.z = 1.4; openLot(p.id); locAt = performance.now(); return 'keep'; },
   store: () => { openStore(); return 'keep'; },
   sord: k => { const st = storeS(), c = famCost(k, st.qty); if (S.money < c) return 'keep'; storeOrder(k, st.qty, false); snd('cash'); openStore(); return 'keep'; },
   sordx: k => { const st = storeS(), c = famCost(k, st.qty, true); if (S.money < c) return 'keep'; storeOrder(k, st.qty, true); snd('cash'); openStore(); return 'keep'; },
@@ -3189,8 +3360,9 @@ const ACT = {
   ctog: t => { if (chargeOpen.has(t)) chargeOpen.delete(t); else chargeOpen.add(t); snd('click'); openCharge(true); return 'keep'; },
   mview: id => { const m = M(+id); if (!m) return 'keep'; closeSheet(); if (tab !== 'usine') setTab('usine'); selected = m.id; openMachine(m.id); snd('click'); return 'keep'; },
   cup: id => { const m = M(+id); if (!m) return 'keep'; const c = upCost(m); if (m.lvl >= 3 || S.money < c) return 'keep'; S.money -= c; m.lvl++; snd('place'); toast(`⬆ ${MT[m.t].short} passé niveau ${m.lvl}`); openCharge(true); return 'keep'; },
-  cadd: t => { if (!MT[t]) return 'keep'; closeSheet(); if (tab !== 'usine') setTab('usine'); enterBuild(); planAdd(t); return 'keep'; },
+  cadd: t => { if (!MT[t]) return 'keep'; closeSheet(); if (tab !== 'usine') setTab('usine'); enterBuild(); if (S.tuto.done) planAdd(t); return 'keep'; },
   sign: id => { signContract(+id); panelSig = ''; },
+  exchoff: id => { exchangeOffer(+id); panelSig = ''; },
   decline: id => { declineContract(+id); panelSig = ''; },
   node: id => { buyNode(id); panelSig = ''; },
   tat: () => openTat(),
@@ -3202,7 +3374,7 @@ const ACT = {
   pausemode: id => { S.opts.pause = id; panelSig = ''; snd('click'); },
   evchoice: id => { resolveEvent(id); closeSheet(); if (!S.report && !S.retirePending) setSpeed(S.prevSpeed || 1); },
   reportok: () => { S.report = null; closeSheet(); if (S.retirePending) openRetire(); else setSpeed(S.prevSpeed || 1); },
-  retireok: () => { retire(); closeSheet(); snd('cash'); outroStart(() => { toast('🥂 Andréas part à la retraite : tu passes Directeur de site !', 'good'); setSpeed(S.prevSpeed || 1); }); },
+  retireok: () => { const back = S.prevSpeed || 1; retire(); closeSheet(); setSpeed(0); fanfare(); outroStart(() => { toast('🥂 Andréas part à la retraite : tu passes Directeur de site !', 'good'); setSpeed(back); }); },
   skipcine: () => { outroEnd(); return 'keep'; },
   events: id => { S.opts.events = id === 'on'; panelSig = ''; snd('click'); },
   opendec: id => { openDecFocus(+id); return 'keep'; },
@@ -3264,14 +3436,17 @@ document.addEventListener('click', e => {
 const AVATAR = (r, who = 'andreas') => { const k = who === 'andreas' && S ? 'andreas_' + andreasMood() : who; return `<svg width="${2 * r}" height="${2 * r}" viewBox="-47 -52.5 94 94" style="flex:none"><defs><clipPath id="pv-${k}"><circle cx="0" cy="-5.5" r="45"/></clipPath></defs><circle cx="0" cy="-5.5" r="46" fill="#e8f0fa" stroke="#1f62b5" stroke-width="2"/><g clip-path="url(#pv-${k})">${PORTRAITS[k] || PORTRAITS[who]}</g></svg>`; };
 function applyTheme() { document.body.classList.toggle('dark', (S.opts || {}).theme === 'dark'); const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = (S.opts || {}).theme === 'dark' ? '#06122a' : '#f3f6fa'; }
 const THEMES = () => `<div class="themes"><button data-a="theme" data-id="light" class="${S.opts.theme !== 'dark' ? 'on' : ''}"><span class="sw" style="background:linear-gradient(90deg,#f3f6fa 60%,#0b2a5c 60%)"></span>Clair</button><button data-a="theme" data-id="dark" class="${S.opts.theme === 'dark' ? 'on' : ''}"><span class="sw" style="background:linear-gradient(90deg,#0d1f42 60%,#7fb0e6 60%)"></span>Foncé</button></div>`;
-function setSpeed(v) { if (v > 0 && (S.event || S.report || S.retirePending)) { if (S.event) openEvent(); else if (S.report) openReport(); else openRetire(); v = 0; } S.speed = v; document.querySelectorAll('#speed button').forEach(b => b.classList.toggle('on', +b.dataset.id === v)); }
+// menus et fiches ouverts : la simulation ralentit à ×1 (la vitesse choisie revient à la fermeture)
+const menuOpen = () => !$('panel').classList.contains('hidden') || !$('sheet').classList.contains('hidden');
+const effSpeed = () => (S.speed > .125 && S.tuto.done && menuOpen() ? .125 : S.speed);
+function setSpeed(v) { if (v > 0 && outro) return; if (v > 0 && (S.event || S.report || S.retirePending)) { if (S.event) openEvent(); else if (S.report) openReport(); else openRetire(); v = 0; } S.speed = v; document.querySelectorAll('#speed button').forEach(b => b.classList.toggle('on', +b.dataset.id === v)); }
 const TUTO = [
   {t: 'Bienvenue ! Je suis Andréas, chef d’atelier. Je t’accompagne pour ta première révision. Aujourd’hui, un train reste près de <b>200 jours</b> chez nous… 45 jours, à mon époque, on en rêvait. Un jour, peut-être. Le jeu est en <b>pause</b> : rien ne bouge tant que tu ne lances pas le temps.', btn: 'Commencer', modes: true},
   {t: 'Aéro Atlantique nous propose un <b>contrat</b> : 6 trains Régional, un tous les 30 jours. Ouvre <b>Contrats</b> et signe-le : ensuite, les commandes arrivent toutes seules.', short: 'Signe le contrat d’<b>Aéro Atlantique</b> (bouton bleu).', wait: 'launch', hl: 'nav-contrats'},
   {t: 'Le temps est encore arrêté. Appuie sur <b>×1</b> en bas à droite pour le lancer : c’est la vitesse réelle des chariots. Regarde le camion arriver, je te montre la suite.', wait: 'speed', hl: 'speed', top: true},
   {t: 'Le camion dépose le train à la réception. Un <b>chariot élévateur</b> vient le chercher et l’emmène au démontage par les allées. Avant chaque poste, le train attend aussi son <b>lancement</b> (dossier, gamme) : pastille « … ». Déplace la vue au doigt, zoome en pinçant.', btn: 'Suivant'},
   {t: 'J’ai mis le jeu en <b>pause</b> pour que tu réfléchisses. Pour la démonstration, j’ai provoqué un cas courant : le contrôle a trouvé une <b>fissure</b> sur la contrefiche, et de la corrosion sous le chrome. Choisis comment remplacer la pièce.', short: 'Jeu en pause. Lis le rapport de <b>Pascal</b> ci-dessous, puis choisis comment remplacer la contrefiche.', wait: 'decided', top: true},
-  {t: 'Il faut rechromer la tige, mais l’atelier n’a pas de ligne de chromage ! Ouvre <b>Construire</b> : le <b>mode plan</b> s’affiche. J’y ai déjà posé une ligne de chromage dans la <b>zone chimique</b> (bordure rouge). Le jeu reste en pause pendant que tu construis.', short: 'Voici le <b>mode plan</b>. La ligne de chromage est posée dans la <b style="color:#d64545">zone chimique</b> : appui long pour la déplacer si tu veux, puis touche <b>Valider</b> en haut.', wait: 'built', hl: 'nav-build', top: true},
+  {t: 'Il faut rechromer la tige, mais l’atelier n’a pas de <b>ligne de chromage</b> ! Touche <b>Construire</b>, en bas à gauche : on va l’installer ensemble. Le jeu reste en pause pendant que tu construis.', short: 'Voici le <b>mode plan</b>. La ligne de chromage est posée dans la <b style="color:#d64545">zone chimique</b> : appui long pour la déplacer si tu veux, puis touche <b>Valider</b> en haut.', wait: 'built', hl: 'nav-build', top: true},
   {t: 'Parfait. Relance le temps, cette fois en <b>×8</b> : le train va finir sa révision (chromage, dégazage, usinage, finition, remontage, essais). Dès que tu veux réfléchir, appuie sur <b>❚❚</b> en bas à droite : tout s’arrête, mais tu peux consulter et construire.', wait: 'deliver', hl: 'speed', top: true},
   {t: 'Premier train libéré avec sa <b>Form 1</b> ! Chaque livraison est notée sur <b>3 étoiles</b> : délai, coût, qualité. Le jour où cet atelier tiendra les 45 jours… mes tomates me reverront. D’autres compagnies t’attendent dans <b>Contrats</b>. À toi de jouer !', btn: 'Terminer'},
 ];
@@ -3312,8 +3487,10 @@ function renderTuto() {
   const sheetOpen = !$('sheet').classList.contains('hidden'), compact = (build.on && !!st.short) || sheetOpen || panelOpen;
   el.classList.toggle('mini', compact);
   if (compact) {   // bulle compacte : la carte ou la fiche ouverte reste lisible
-    const txt = st.short || (st.t.split(/(?<=[.!?])\s/)[0]);
+    const cs = S.tuto.step === 5 && build.on && typeof tutoChromeState === 'function' ? tutoChromeState() : null;
+    const txt = cs ? {pick: 'Voici le <b>plan</b> de l’atelier. Les postes sont dans le bandeau du bas : touche la carte <b>Chromage</b>.', drag: 'Elle est posée là où tu regardes… mais un bain chimique ne va pas n’importe où. <b>Appui long</b> dessus, puis <b>glisse-la</b> dans la <b style="color:#d64545">zone chimique</b> (bordure rouge).', ok: 'Parfait : elle est en zone chimique et reliée aux allées ✓. Touche <b>✓ Valider</b> en haut à droite pour l’acheter.'}[cs] : (st.short || (st.t.split(/(?<=[.!?])\s/)[0]));
     el.innerHTML = `<div class="row" style="gap:10px;align-items:flex-start">${AVATAR(16)}<div style="flex:1"><div class="row sb"><b class="sm">Andréas</b><span class="xs" style="color:#1f62b5;font-weight:700">étape ${S.tuto.step + 1}/${TUTO.length}</span></div><p>${txt}</p>${st.btn && !build.on ? `<div class="row" style="justify-content:flex-end;margin-top:4px"><button class="btn" style="flex:none;min-height:28px;padding:2px 12px" data-a="tnext">${st.btn}</button></div>` : ''}</div></div>`;
+    if (cs) { const e = cs === 'pick' ? document.querySelector('[data-a=padd][data-id=chrome]') : (cs === 'ok' ? $('pt-ok') : null); if (e) { e.classList.add('pulse'); if (cs === 'pick') e.scrollIntoView({inline: 'center', block: 'nearest'}); } return; }
     if (st.hl) $(st.hl).classList.add('pulse'); return;
   }
   el.innerHTML = `<div class="who">${AVATAR(22)}<div><b>Andréas</b><div class="xs mut">chef d’atelier</div></div><div style="flex:1"></div><span class="xs" style="color:#1f62b5;font-weight:700">${S.tuto.step + 1}/${TUTO.length}</span></div>
@@ -3430,6 +3607,23 @@ function openWip() {   // fiche Encours : combien de trains en même temps, et p
 // 8. SONS (WebAudio, sans fichier)
 // =====================================================================
 let actx = null;
+// fanfare 8 bits originale pour le départ d'Andréas (≈ 8,5 s, calée sur la scène)
+function fanfare() {
+  if (!S || !S.sound || QUIET) return;
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const N = n => { const m = /^([A-G])(b?)(\d)$/.exec(n), st = {C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11}[m[1]] - (m[2] ? 1 : 0); return 440 * Math.pow(2, (st + 12 * (+m[3] + 1) - 69) / 12); };
+    const e = .19, t0 = actx.currentTime + .05, out = actx.createGain(); out.gain.value = .6; out.connect(actx.destination);
+    const tone = (f, t, d, type, v) => { const o = actx.createOscillator(), g = actx.createGain(); o.type = type; o.frequency.value = f; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(v, t + .01); g.gain.setValueAtTime(v, t + d * .7); g.gain.exponentialRampToValueAtTime(.0001, t + d); o.connect(g).connect(out); o.start(t); o.stop(t + d + .02); };
+    const lead = [['C5', 1], ['C5', 1], ['C5', 1], ['F5', 2], ['A5', 2], ['G5', 1], ['F5', 1], ['G5', 1], ['A5', 1], ['Bb5', 2], ['A5', 1], ['G5', 1], ['F5', 2], ['D5', 1], ['F5', 1], ['A5', 1], ['C6', 3], ['Bb5', 1], ['A5', 1], ['G5', 2], ['E5', 1], ['G5', 1], ['Bb5', 1], ['D6', 2], ['C6', 1], ['A5', 1], ['F5', 1], ['G5', 1], ['A5', 1], ['C6', 1], ['F6', 6]];
+    let t = t0; for (const [n, b] of lead) { tone(N(n), t, b * e * .95, 'square', .045); t += b * e; }
+    const bass = ['F3', 'C3', 'F3', 'C3', 'Bb2', 'F3', 'F3', 'C3', 'D3', 'A2', 'Bb2', 'C3', 'C3', 'G2', 'C3', 'E3', 'F3', 'C3', 'F2', 'F2', 'F2'];
+    bass.forEach((n, i) => tone(N(n), t0 + i * 2 * e, 2 * e * .9, 'triangle', .09));
+    const end = t0 + 37 * e; for (const n of ['F5', 'A5', 'C6']) tone(N(n), end, 6 * e, 'triangle', .03);
+    const nb = actx.createBuffer(1, actx.sampleRate * .06, actx.sampleRate), d = nb.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
+    for (let i = 0; i < 40; i++) { const s = actx.createBufferSource(), g = actx.createGain(); s.buffer = nb; g.gain.value = i % 4 === 0 ? .06 : .025; s.connect(g).connect(out); s.start(t0 + i * e); }
+  } catch (err) {}
+}
 function snd(kind) {
   if (!S || !S.sound || QUIET) return;
   try {
@@ -3460,9 +3654,9 @@ function hud() {
   const td = S.tatPrev != null && a != null ? a - S.tatPrev : null, te = $('h-tat-t'); if (te) { const t = td == null || Math.abs(td) < 1 ? '' : (td < 0 ? `▼${Math.round(-td)}` : `▲${Math.round(td)}`); if (te.textContent !== t) te.textContent = t; te.className = 'tr ' + (td < 0 ? 'ok' : 'bad'); }
   { const L = loadModel(), v = L.pct; set('h-load', !L.t ? '–' : (isFinite(v) ? Math.round(v) + ' %' : '∞')); const c = v < 85 ? '#35c98a' : (v <= 100 ? '#f3b23f' : '#ff6b6b'); $('h-load').style.color = L.t ? c : ''; $('h-loadb').style.width = Math.min(100, isFinite(v) ? v : 100) + '%'; $('h-loadb').style.background = c; }
   set('h-lvl', `Niv. ${S.alv || 1}`); { const alv = S.alv || 1, x = $('h-xp'); if (x) x.style.width = (alv >= 5 ? 100 : Math.min(100, ((S.xp || 0) - LV[alv]) / (LV[alv + 1] - LV[alv]) * 100)) + '%'; }
-  { const fc = $('followchip'), fj = followId != null && !build.on && $('sheet').classList.contains('hidden') ? J(followId) : null; fc.classList.toggle('hidden', !fj); if (fj) set('fc-t', `🎥 ${jcode(fj)} · ${jstat(fj).t}`); }
+  { const fc = $('followchip'), fj = followId != null && !build.on && $('sheet').classList.contains('hidden') ? J(followId) : null; fc.classList.toggle('hidden', !fj); if (fj) { set('fc-t', `🎥 ${jcode(fj)} · ${jstat(fj).t}`); $('fc-next').classList.toggle('hidden', locList.length < 2); } }
   { const u = S.unread || 0, b = $('unread'); if (b) { b.classList.toggle('hidden', !u); b.textContent = u > 9 ? '9+' : u; } }
-  set('day', S.speed ? `Jour ${Math.floor(S.day) + 1}` : `❚❚ En pause · Jour ${Math.floor(S.day) + 1}`); $('day').classList.toggle('paused', !S.speed);
+  set('day', S.speed ? `Jour ${Math.floor(S.day) + 1}${effSpeed() < S.speed ? ' · ×1 (menu)' : ''}` : `❚❚ En pause · Jour ${Math.floor(S.day) + 1}`); $('day').classList.toggle('paused', !S.speed);
   { const tr = trainsAll(), rk = tr.filter(j => { const r = jRisk(j); return r && r.late; }).length;
     const rec = S.tuto.done ? wipRec() : null, n = tr.length, col = !rec ? '#35c98a' : (n <= rec ? '#35c98a' : (n <= rec * 1.3 ? '#f3b23f' : '#ff6b6b'));
     $('load').querySelector('.ld').style.background = col;
@@ -3483,8 +3677,9 @@ function hud() {
   { const pg = $('prog'), nr = S.tuto.done ? palierNear() : null; pg.classList.toggle('hidden', !nr);
     { const alv = S.alv || 1, ob = S.obj ? S.obj.filter(o => objState(o).ok).length : 0;
       const rl = S.mode === 'realiste', smin = rl ? Math.min(...FAMS.map(f => storeS().fam[f.k])) : 0, sblk = rl && S.machines.some(m => m.waitKit), rot = PK.reduce((a, k) => a + (S.stock[k] || 0), 0);
-      const sig = [Math.round(a || 0), S.pal, alv, S.streak, ob, S.obj ? S.obj.length : 0, nr ? nr.k + nr.d : '', smin, sblk, rot].join();
-      if (sig !== progSig) { progSig = sig; pg.innerHTML = nr ? ribbonHtml(false, nr) : ''; $('st-chips').innerHTML = (alv >= 2 ? `<div class="chip ${S.streak >= 3 ? 'hot' : ''}" data-a="gomenu">🔥 ×${S.streak || 0}</div>` : '') + (alv >= 3 && S.obj ? `<div class="chip" data-a="gomenu">🎯 ${ob}/${S.obj.length}</div>` : '') + (rl ? `<div class="chip ${sblk || smin <= 1 ? 'hot' : ''}" data-a="store">📦 ${sblk ? 'kit manquant' : smin}</div>` : (S.tuto.done ? `<div class="chip" data-a="stock">🔁 ${rot}</div>` : '')); } } }
+      const ser = !S.retired && (S.serene || 0) >= 2 ? S.serene : 0;
+      const sig = [Math.round(a || 0), S.pal, alv, S.streak, ob, S.obj ? S.obj.length : 0, nr ? nr.k + nr.d : '', smin, sblk, rot, ser].join();
+      if (sig !== progSig) { progSig = sig; pg.innerHTML = nr ? ribbonHtml(false, nr) : ''; $('st-chips').innerHTML = (ser ? `<div class="chip ${ser >= 5 ? 'hot' : ''}" data-a="gomenu">🌱 Andréas ${ser}/6</div>` : '') + (alv >= 2 ? `<div class="chip ${S.streak >= 3 ? 'hot' : ''}" data-a="gomenu">🔥 ×${S.streak || 0}</div>` : '') + (alv >= 3 && S.obj ? `<div class="chip" data-a="gomenu">🎯 ${ob}/${S.obj.length}</div>` : '') + (rl ? `<div class="chip ${sblk || smin <= 1 ? 'hot' : ''}" data-a="store">📦 ${sblk ? 'kit manquant' : smin}</div>` : (S.tuto.done ? `<div class="chip" data-a="stock">🔁 ${rot}</div>` : '')); } } }
   // les notifications restent au-dessus de l’élément du bas visible
   const sheetOn = !$('sheet').classList.contains('hidden'); document.body.classList.toggle('sheeton', sheetOn); document.body.classList.toggle('panelon', tab !== 'usine');
   const spOn = !build.on && !sheetOn && tab === 'usine';
@@ -3501,13 +3696,14 @@ function frame() {
   requestAnimationFrame(frame);   // planifié d'abord : une erreur ne peut plus figer le jeu
   const now = Date.now(); let dt = (now - last) / 1000; last = now;
   if (dt > 3) { if (S.speed > 0 && S.opts.away === 'run') { const d = simulate(dt); if (d > .5) toast(`⏳ ${Math.round(d)} jour(s) d’atelier rattrapés`); } }
-  else if (S.speed > 0) { let days = dt * S.speed / DAY; while (days > 0) { const s = Math.min(.05, days); step(s, false); days -= s; } }
-  if (S.speed > 0) { const r = challengeTick(); if (r) { S.prevSpeed = S.speed; setSpeed(0); if (r === 'event') { openEvent(); snd('disc'); } else openReport(); } }
+  else if (S.speed > 0) { let days = dt * effSpeed() / DAY; while (days > 0) { const s = Math.min(.05, days); step(s, false); days -= s; } }
+  if (S.speed > 0) { const r = challengeTick(); if (r) { S.prevSpeed = S.speed; setSpeed(0); if (r === 'event') { openEvent(); snd('disc'); } else if (r === 'retire') openRetire(); else openReport(); } }
   tutoDirector(); draw();
   uiT += dt; if (uiT > .25) {
     uiT = 0; hud(); renderPanel(); checkTips();
     if (sheetKind && sheetKind.startsWith('machine:')) { const id = +sheetKind.split(':')[1], m = M(id); const sg = m ? `${m.job}|${m.q.length}|${m.lvl}|${Math.round(m.util * 20)}|${Math.ceil(Math.max(0, (m.down || 0) - S.day))}` : ''; if (sg !== sheetSig && !sheetDragging) { sheetSig = sg; $('sheet').innerHTML = '<div class="grab"></div>' + machineHtml(id); } liveUpdate($('sheet')); }
-    else if (sheetKind === 'train' && followId != null && !sheetDragging) { const j = J(followId); if (!j) closeSheet(); else { const rk = jRisk(j), sg = j.state + (j.ops[0] || '') + (j.waitKind || '') + (rk ? Math.round(rk.margin / 3) : '') + S.money.toFixed(0); if (sg !== sheetSig) { sheetSig = sg; const sc = $('sheet').scrollTop; openTrain(j.id); $('sheet').scrollTop = sc; } } }
+    else if (sheetKind === 'lot' && followId != null && !sheetDragging) { const p = J(followId); if (!p || p.state === 'gone') closeSheet(); else { const sg = p.state + (p.ops[0] || '') + (p.waitKind || '') + (p.urgent ? 'u' : '') + (p.client || '') + S.money.toFixed(0) + (S.kits && S.kits[p.wo] ? S.kits[p.wo].got.length : 'x'); if (sg !== sheetSig) { sheetSig = sg; const sc = $('sheet').scrollTop; openLot(p.id); $('sheet').scrollTop = sc; } } }
+    else if (sheetKind === 'train' && followId != null && !sheetDragging) { const j = J(followId); if (!j) closeSheet(); else { const rk = jRisk(j), sg = j.state + (j.ops[0] || '') + (j.waitKind || '') + (rk ? Math.round(rk.margin / 3) : '') + S.money.toFixed(0) + (j.urgent ? 'u' : '') + (j.client || '') + (S.stock[j.prog] || 0); if (sg !== sheetSig) { sheetSig = sg; const sc = $('sheet').scrollTop; openTrain(j.id); $('sheet').scrollTop = sc; } } }
     else if (sheetKind) liveUpdate($('sheet'));
     if (build.on && Math.floor(S.day * 2) !== planLiveT) { planLiveT = Math.floor(S.day * 2); planRefresh(true); }
   }
@@ -3515,6 +3711,9 @@ function frame() {
 
 // ---------- Démarrage ----------
 window.__dbg = {plan: () => plan, push: () => planPush(), undo: () => planUndo(), redo: () => planRedo(), diff: () => planDiff(), spot: (t, x, y) => findSpotD(t, x, y)};
+window.__gamSheet = (c, t, g, sc) => { const d = MT[t], w = d.w, h = d.h, x2 = c.getContext('2d'), ht = 4.6; const xs = [IP(-.8, h + 1.2)[0], IP(w + 1, -.6)[0]], ys = [IP(0, 0, ht)[1], IP(w + 1, h + 1.2)[1]]; const s = Math.min(c.width / (xs[1] - xs[0]), c.height / (ys[1] - ys[0])) * (sc || .95);
+  x2.setTransform(1, 0, 0, 1, 0, 0); x2.fillStyle = '#eceff3'; x2.fillRect(0, 0, c.width, c.height); x2.setTransform(s, 0, 0, s, c.width / 2 - (xs[0] + xs[1]) / 2 * s, c.height / 2 - (ys[0] + ys[1]) / 2 * s);
+  withCtx(x2, () => { itop(-1, -1, w + 1.2, h + 1.4, 0, '#e3e8ef'); imachine(t, 0, 0, w, h, null, false, g); }); };
 window.__open = id => openMachine(id); window.__openExp = () => openExp(); window.__avatar = AVATAR; window.__aisles = () => aislesChanged(); window.__deliv = id => openDeliver(id); window.__npc = w => npcPos[w]; window.__ch = {genEvent, resolveEvent, monthEnd, retire, challengeTick, openEvent, openReport, openRetire}; window.__sheet = (k, h) => openSheet(k, h); window.__tab = t => setTab(t); window.__theme = t => { S.opts.theme = t; applyTheme(); };
 Object.defineProperty(window, '__gl', {value: {get S() { return S; }, IP, step, ACT, genContractOffer, signContract, addXp, monthEnd, tatAvg, loadModel, buyNode, evalDelivery, startAudit, decide, simulate, PROGS, MT, canPlace, buyCost, findSpot, reqStatus, BAYS, countType, repAvg, upCost, loadInfo, estLead, bottleneck, liftCost, anim, focusOn, cam, icam, build, served, isAisle, newGame(mode) { S = newState(mode); centerCam(); }, splitJob,
   botBuild(t) { const c = buyCost(t); if (S.money < c) return false; const sp = findSpot(t, 18, 20); if (!canPlace(t, sp.x, sp.y, sp.r).ok) return false; S.money -= c; S.machines.push({id: S.nid++, t, x: sp.x, y: sp.y, r: sp.r, lvl: 1, q: [], job: null, prog: 0, need: 0, util: 0, paid: c}); return true; }}});

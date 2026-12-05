@@ -219,6 +219,9 @@ body.dark .t-cad{color:#a9d3ff}body.dark .t-camp{color:#ffcf6e}body.dark .t-dem{
 .pgrab{display:flex;justify-content:center;padding:2px 0 8px;margin-top:-4px;cursor:pointer}.pgrab i{width:56px;height:5px;border-radius:3px;background:#3b5a92}
 #buildbar.min #pb-postes,#buildbar.min #pb-allees,#buildbar.min #pb-ponts,#buildbar.min #pb-nom,#buildbar.min #pb-sel{display:none}#buildbar.min .seg{margin-bottom:0}
 #followchip{position:fixed;left:10px;top:calc(76px + env(safe-area-inset-top));z-index:6;display:flex;align-items:center;gap:6px;background:#0d1f42;border:1.5px solid #1e90ff;color:#e9eff8;border-radius:16px;padding:5px 6px 5px 10px;font-size:12px;font-weight:800;box-shadow:0 4px 14px rgba(0,0,0,.4)}
+.g6{display:flex;gap:5px;margin:10px 0 8px}.g6 i{flex:1;height:12px;border-radius:5px;background:var(--line,#21407a)}.g6 i.d{background:var(--ok,#35c98a)}
+.exch{margin-top:8px;padding:10px 12px;border-radius:12px;border:1px solid #35c98a;background:rgba(53,201,138,.12)}
+.trow2{display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px dashed var(--line,#21407a)}.trow2:first-of-type{border-top:0}.trow2>i{width:5px;align-self:stretch;border-radius:3px;flex:none}.tc2{flex:1;min-width:0;font-size:13px;line-height:1.35}.trow2 .loc{width:auto;flex:none;min-height:32px;padding:5px 10px;margin:0;font-size:12px}
 #followchip button{border:0;border-radius:11px;background:#13295a;color:#e9eff8;font-weight:800;font-size:11px;padding:4px 8px}
 .acts{margin-top:8px}.act{display:flex;align-items:center;gap:8px;padding:8px 9px;border:1px solid var(--line);border-radius:12px;margin-bottom:6px;background:var(--card2)}.act .ad{flex:1;min-width:0}.act .ad b{font-size:12.5px}.act .ad div{font-size:10.5px;color:var(--mut)}.act .btn{flex:none;min-height:32px;padding:4px 10px;font-size:12px}
 .diag{margin-top:8px;border-left:3px solid #f3b23f;padding:6px 9px;background:var(--card2);border-radius:0 10px 10px 0;font-size:11.5px}.diag.rec{border-left-color:#ff6b6b}.diag.iso{border-left-color:#35c98a}
@@ -269,7 +272,7 @@ body.building #hud,body.building #float,body.building #alerts{display:none}
 #speedbox .chipday{font-size:11.5px;font-weight:700}
 body.building #speedbox,body.sheeton #speedbox,body.panelon #speedbox{display:none}
 
-#followchip{top:auto;bottom:calc(132px + env(safe-area-inset-bottom));left:10px}
+#followchip{top:auto;bottom:calc(176px + env(safe-area-inset-bottom));left:10px}
 .srow2{display:grid;grid-template-columns:110px 1fr 46px;gap:8px;align-items:center;font-size:12px;margin-top:6px}.srow2 b{text-align:right}
 </style>
 </head>
@@ -317,7 +320,7 @@ body.building #speedbox,body.sheeton #speedbox,body.panelon #speedbox{display:no
   <div id="pb-nom" class="hidden"></div>
   <div id="pb-sel" class="hidden"></div>
 </div>
-<div id="followchip" class="hidden"><span id="fc-t"></span><button data-a="finfo">Infos</button><button data-a="fstop">✕</button></div>
+<div id="followchip" class="hidden"><span id="fc-t"></span><button data-a="finfo">Infos</button><button id="fc-next" data-a="locnext" class="hidden">Suivant ›</button><button data-a="fstop">✕</button></div>
 <div id="toasts"></div>
 <div id="spagbar" class="hidden"></div><div id="spagpanel" class="hidden"></div>
 <div id="cine"><i class="cb t"></i><i class="cb b"></i><button class="btn alt" id="skipcine" data-a="skipcine">Passer ⏭</button></div>
