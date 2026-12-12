@@ -7,11 +7,11 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="GearLine">
+<meta name="apple-mobile-web-app-title" content="GearLine démo">
 <title>GearLine MRO</title>
 <link rel="manifest" href="./manifest.json" crossorigin="use-credentials">
 <link rel="icon" href="./icons/icon-192.png">
-<link rel="apple-touch-icon" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <style>
 :root{--bg:#f3f6fa;--card:#ffffff;--card2:#eef2f7;--line:#d6dfeb;--txt:#0b1f40;--mut:#6b7a90;--acc:#0b2a5c;--acc2:#1f62b5;--ok:#1e9e6a;--warn:#e8a317;--bad:#d64545;--mil:#7d8f3a}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -354,9 +354,23 @@ body.building #speedbox,body.sheeton #speedbox,body.panelon #speedbox{display:no
 .scx{display:flex;gap:12px;align-items:center}.scx>span{font-size:26px}.scx b{font-size:14px}
 #scpr{display:none;font:12px system-ui;color:#111;background:#fff;padding:10px}#scpr h1{font-size:18px;margin:0 0 4px}#scpr h2{font-size:14px;margin:14px 0 4px}#scpr table{border-collapse:collapse;width:100%}#scpr td{border-bottom:1px solid #ccc;padding:3px 6px}#scpr .scg i{background:#eee}#scpr .lens{border:1px solid #888;color:#111}
 body.scmode #speed button[data-id="0.125"],body.scmode #speed button[data-id="1"],body.scmode #speed button[data-id="2"]{display:none}
+/* identité : police Exo 2 (titres de marque), écran de lancement, logo du menu */
+@font-face{font-family:'Exo 2';src:url(fonts/exo2.woff) format('woff');font-weight:100 900;font-display:swap}
+@font-face{font-family:'Exo 2';font-style:italic;src:url(fonts/exo2-italic.woff) format('woff');font-weight:100 900;font-display:swap}
+#splash{position:fixed;inset:0;z-index:999;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(ellipse at 50% 38%,#134A8E 0%,#0A1F44 55%,#06122a 100%);transition:opacity .45s}
+#splash.off{opacity:0;pointer-events:none}
+#splash img{width:84%;max-width:420px;filter:drop-shadow(0 10px 24px rgba(0,0,0,.45))}
+#splash .sl{margin-top:22px;font:italic 800 17px 'Exo 2',system-ui,sans-serif;letter-spacing:2.5px;color:#F4F7FA}
+#splash .sl2{margin-top:6px;font:italic 500 13px 'Exo 2',system-ui,sans-serif;color:#2EA0FF}
+#splash .bar{position:absolute;bottom:60px;width:120px;height:4px;border-radius:2px;background:rgba(255,255,255,.15);overflow:hidden}
+#splash .bar i{display:block;width:40%;height:100%;background:#2EA0FF;border-radius:2px;animation:spl 1.1s ease-in-out infinite}
+@keyframes spl{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
+#panel-title .plogo{height:44px;display:block}
+#splash .dtag{margin-top:16px;padding:4px 14px;border-radius:999px;background:#F2B13B;color:#0A1F44;font:italic 900 14px 'Exo 2',system-ui,sans-serif;letter-spacing:2px}
 </style>
 </head>
 <body class="dark">
+<div id="splash"><img src="brand/logo.png" alt="GearLine MRO"><div class="sl">BUILD · MAINTAIN · FLY</div><div class="sl2">Manage. Repair. Overhaul.</div><div class="dtag">DÉMO</div><div class="bar"><i></i></div></div>
 <canvas id="map"></canvas>
 <header id="hud">
   <div class="stats">
