@@ -17,6 +17,7 @@ self.addEventListener('activate', e => {
 // Réseau d'abord (pour recevoir les mises à jour), cache si hors ligne.
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
+  if (/\.mp4$/.test(new URL(e.request.url).pathname)) return;   // vidéo : lue directement par le réseau (pas de mise en cache, lecture par morceaux)
   e.respondWith(
     fetch(e.request)
       .then(r => { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); return r; })
