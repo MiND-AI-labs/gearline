@@ -300,7 +300,18 @@ body.pexp #pt-undo,body.pexp #pt-redo,body.pexp #pt-ok,body.pexp #planlayers{dis
 #pviews{display:flex;gap:5px;margin-top:6px;overflow-x:auto;scrollbar-width:none}#pviews::-webkit-scrollbar{display:none}
 #pviews button{flex:none;border:1px solid #21407a;border-radius:16px;padding:5px 9px;font-size:11.5px;font-weight:800;white-space:nowrap;background:#0f2350;color:#cfe0ff}
 #pviews button.on{background:#13b38a;border-color:#13b38a;color:#06122a}#pviews button.lock{opacity:.5}#pviews small{font-size:9px;font-weight:700}
-#plegend{display:flex;gap:8px;font-size:10.5px;color:#cfe0ff;margin-top:5px;flex-wrap:wrap}#plegend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:3px;vertical-align:-1px}#plegend .pr{margin-left:auto;color:#8fa5c8}
+#plegend{display:flex;gap:8px;font-size:10.5px;color:#cfe0ff;margin-top:5px;flex-wrap:wrap}
+/* Exploiter compact : Quitter et le choix du mode sur une ligne, indicateurs sur une ligne, panneau du bas replié */
+body.pexp #plantop{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-bottom:5px}
+body.pexp #plantop>.row{order:1;flex:none}body.pexp #plantop .ptt{display:none}body.pexp #plantop .pquit{padding:6px 10px}
+body.pexp #pmode{order:2;flex:1;margin:0;padding:2px}body.pexp #pmode button{padding:5px 0;font-size:12px}
+body.pexp #pexp{order:3;flex-basis:100%;min-width:0;max-width:100%}
+body.pexp #pkpi{margin-top:0;gap:3px}body.pexp #pkpi .k{padding:2px 2px 3px;border-radius:7px}body.pexp #pkpi .k b{font-size:12.5px}body.pexp #pkpi .k i{font-size:7.5px}body.pexp #pkpi .k span{display:none}
+body.pexp #pviews{margin-top:5px;gap:4px}body.pexp #pviews button{padding:4px 8px;font-size:11px}
+body.pexp #plegend{margin-top:4px;font-size:10px;gap:7px}body.pexp #plegend .pr{display:none}
+body.pexp #plantop .cart{display:none}
+#buildbar.min #pb-exp>*:not(.h3x){display:none}#buildbar.min #pb-exp .h3x{margin-bottom:0}#pb-exp .h3x{cursor:pointer}#buildbar.min #pb-exp .h3x::after{content:'▴';margin-left:6px;color:#8fa5c8}
+#plegend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:3px;vertical-align:-1px}#plegend .pr{margin-left:auto;color:#8fa5c8}
 #pverif{margin-top:6px;font-size:11.5px;color:#ffcf6e;font-weight:700}#pverif span{color:#2ea0ff;cursor:pointer;text-decoration:underline}
 #prail{position:fixed;right:8px;top:calc(env(safe-area-inset-top) + 132px);z-index:8;display:flex;flex-direction:column;gap:6px}
 #prail button{width:46px;height:46px;border-radius:12px;background:rgba(15,35,80,.94);border:1px solid #21407a;color:#e9eff8;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:16px;padding:0;box-shadow:0 4px 12px rgba(0,0,0,.3)}
