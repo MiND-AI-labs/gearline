@@ -288,6 +288,36 @@ body.dark .t-cad{color:#a9d3ff}body.dark .t-camp{color:#ffcf6e}body.dark .t-dem{
 .acts{margin-top:8px}.act{display:flex;align-items:center;gap:8px;padding:8px 9px;border:1px solid var(--line);border-radius:12px;margin-bottom:6px;background:var(--card2)}.act .ad{flex:1;min-width:0}.act .ad b{font-size:12.5px}.act .ad div{font-size:10.5px;color:var(--mut)}.act .btn{flex:none;min-height:32px;padding:4px 10px;font-size:12px}
 .diag{margin-top:8px;border-left:3px solid #f3b23f;padding:6px 9px;background:var(--card2);border-radius:0 10px 10px 0;font-size:11.5px}.diag.rec{border-left-color:#ff6b6b}.diag.iso{border-left-color:#35c98a}
 body.building #hud,body.building #float,body.building #alerts{display:none}
+#pb-tabs{display:none!important}
+#pmode{display:flex;background:#0a1834;border:1px solid #21407a;border-radius:12px;padding:3px;gap:3px;margin-bottom:6px}
+#pmode button{flex:1;padding:6px 0;border-radius:9px;font-weight:800;font-size:13px;color:#8fa5c8;background:none;border:0}
+#pmode button.on{background:#1e90ff;color:#fff}#pmode button#pm-exp.on{background:#13b38a;color:#06122a}#pmode button.lock{opacity:.55}#pmode small{font-size:9.5px;font-weight:700}
+body.pexp #pt-undo,body.pexp #pt-redo,body.pexp #pt-ok,body.pexp #planlayers{display:none}
+#pkpi{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin-top:6px}
+#pkpi .k{background:#0f2350;border:1px solid #21407a;border-radius:9px;padding:4px 3px;text-align:center;min-width:0}
+#pkpi .k b{display:block;font-size:13.5px;white-space:nowrap}#pkpi .k i{font-style:normal;font-size:8.5px;color:#8fa5c8;text-transform:uppercase;letter-spacing:.3px;white-space:nowrap}
+#pkpi .k span{font-size:9px;color:#2ee6a6;white-space:nowrap}#pkpi .k span.dn{color:#ff8b8b}#pkpi .k span:empty{display:none}
+#pviews{display:flex;gap:5px;margin-top:6px;overflow-x:auto;scrollbar-width:none}#pviews::-webkit-scrollbar{display:none}
+#pviews button{flex:none;border:1px solid #21407a;border-radius:16px;padding:5px 9px;font-size:11.5px;font-weight:800;white-space:nowrap;background:#0f2350;color:#cfe0ff}
+#pviews button.on{background:#13b38a;border-color:#13b38a;color:#06122a}#pviews button.lock{opacity:.5}#pviews small{font-size:9px;font-weight:700}
+#plegend{display:flex;gap:8px;font-size:10.5px;color:#cfe0ff;margin-top:5px;flex-wrap:wrap}#plegend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:3px;vertical-align:-1px}#plegend .pr{margin-left:auto;color:#8fa5c8}
+#pverif{margin-top:6px;font-size:11.5px;color:#ffcf6e;font-weight:700}#pverif span{color:#2ea0ff;cursor:pointer;text-decoration:underline}
+#prail{position:fixed;right:8px;top:calc(env(safe-area-inset-top) + 132px);z-index:8;display:flex;flex-direction:column;gap:6px}
+#prail button{width:46px;height:46px;border-radius:12px;background:rgba(15,35,80,.94);border:1px solid #21407a;color:#e9eff8;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:16px;padding:0;box-shadow:0 4px 12px rgba(0,0,0,.3)}
+#prail button em{font-style:normal;font-size:8.5px;color:#8fa5c8;margin-top:1px;font-weight:700}#prail button.on{background:#1e90ff;border-color:#1e90ff}#prail button.on em{color:#fff}
+body:not(.building) #prail,body:not(.building) #pdiag{display:none!important}
+#pdiag{position:fixed;left:10px;top:200px;z-index:8;border-radius:20px;padding:8px 12px;font-weight:800;font-size:12.5px;background:#0f2350;border:1.5px solid #13b38a;color:#e9eff8;box-shadow:0 4px 14px rgba(0,0,0,.4)}
+#pdiag b{display:inline-block;min-width:18px;border-radius:9px;background:#13b38a;color:#06122a;margin-left:3px;padding:0 5px}
+#pdiag.crit{border-color:#ff6b6b;animation:pdp 1.4s ease-in-out infinite}#pdiag.crit b{background:#ff6b6b;color:#fff}
+@keyframes pdp{50%{box-shadow:0 0 0 6px rgba(255,107,107,.25)}}
+#pb-exp .h3x{font:800 13px system-ui;display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}#pb-exp .h3x em{font-style:normal;color:#8fa5c8;font-weight:600;font-size:10.5px}
+#pb-exp .lrow{display:flex;align-items:center;gap:8px;font-size:12px;margin:4px 0}#pb-exp .lrow>span:first-child{flex:none;min-width:96px}
+#pb-exp .lbar{flex:1;height:8px;border-radius:5px;background:#0a1834;overflow:hidden}#pb-exp .lbar i{display:block;height:100%;border-radius:5px}
+#pb-exp .xprops{display:grid;grid-template-columns:1fr 1fr;gap:5px;font-size:11.5px;margin-top:6px}#pb-exp .xprops>div{background:#13295a;border:1px solid #21407a;border-radius:8px;padding:5px 7px}#pb-exp .xprops b{display:block;font-size:12.5px}
+#pb-exp .spark{display:flex;align-items:flex-end;gap:2px;height:26px;margin-top:3px}#pb-exp .spark i{flex:1;background:#13b38a;border-radius:2px 2px 0 0}
+#sheet .dgi{display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:7px 8px;margin-bottom:6px;font-size:12px}
+#sheet .dgi .ic{width:28px;height:28px;border-radius:8px;display:flex;align-items:center;justify-content:center;flex:none;font-size:15px}
+#sheet .dgi b{display:block;font-size:12.5px}#sheet .dgi small{color:var(--mut)}#sheet .dgi .act{margin-left:auto;display:flex;flex-direction:column;gap:4px;flex:none}#sheet .dgi .act .btn{padding:5px 8px;font-size:11px}
 #plantop{position:fixed;left:0;right:0;top:0;z-index:8;padding:calc(8px + env(safe-area-inset-top)) 10px 6px;background:#06122a;border-bottom:1px solid #21407a;color:#e9eff8}
 .ptt{flex:1;min-width:0;font-size:12.5px;font-weight:800;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ptt .mut{color:#8ea2c4;font-weight:600}
 .pib{width:36px;height:34px;border-radius:9px;background:#13295a;border:1px solid #21407a;color:#e9eff8;font-size:16px;font-weight:800}.pib:disabled{opacity:.35}
@@ -311,6 +341,7 @@ body.building #hud,body.building #float,body.building #alerts{display:none}
 #buildbar .li{font-size:11.5px;padding:4px 0;border-bottom:1px dashed #21407a}
 .okc{color:#5fe0a8}.badc{color:#ff9a9a;font-weight:800}.wc{color:#ffcf6e}
 .sch{width:100%;border-collapse:collapse;font-size:11px}.sch th{text-align:left;color:#5ab8ff;font-size:9px;text-transform:uppercase;letter-spacing:.4px;padding:5px 3px;border-bottom:1px solid #21407a;cursor:pointer}.sch th.on{color:#fff;text-decoration:underline}.sch td{padding:5px 3px;border-bottom:1px dashed #21407a}.sch tr[data-a]{cursor:pointer}.sch i{font-style:normal;font-size:9px}
+
 
 #pb-ponts .sec{width:auto;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 8px;border:1px solid #21407a;border-radius:10px;margin-bottom:5px;background:#13295a}#pb-ponts .sec.on{border-color:#5ab8ff}#pb-ponts .sec .btn{width:auto;flex:none;margin:0}#pb-ponts .sec>div{flex:1;min-width:0}
 .trow{display:flex;align-items:center;gap:8px;padding:8px 4px;border-bottom:1px solid var(--line);cursor:pointer}.trow>i{width:5px;height:30px;border-radius:3px;flex:none}.trow .tc{display:flex;flex-direction:column;width:70px;flex:none}.trow .tc b{font-size:13px}.trow .ts{display:flex;flex-direction:column;flex:1;font-size:12px;font-weight:700;min-width:0}.trow>b{font-size:13px;white-space:nowrap}
@@ -404,7 +435,7 @@ h2,h3,.msec,.stat b,.mtile b,#day{font-family:'Exo 2',system-ui,sans-serif}
 
 </div>
 <nav id="nav">
-  <button data-a="build" class="build" id="nav-build"><span class="ic"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M9 3v12M3 9h12"/></svg></span>Construire</button>
+  <button data-a="build" class="build" id="nav-build"><span class="ic"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="2.5" y="2.5" width="13" height="13" rx="1.5"/><path d="M2.5 8.5h7M9.5 2.5v13M9.5 11.5h6"/></svg></span>Plan</button>
   <button data-a="tab" data-id="usine" class="on" id="nav-usine"><svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 18V9l5-3v3l5-3v3l6-3v12z"/></svg>Usine</button>
   <button data-a="tab" data-id="produits" id="nav-produits"><svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 18h14L4 4z"/><path d="M7 15h3M7 12h1.5"/></svg>Produits<i class="badge hidden" id="b-prod">!</i></button>
   <button data-a="tab" data-id="contrats" id="nav-contrats"><svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="5" y="3" width="12" height="16" rx="2"/><path d="M8 8h6M8 11h6M8 14h4"/></svg>Contrats<i class="badge hidden" id="b-contr"></i></button>
@@ -413,9 +444,12 @@ h2,h3,.msec,.stat b,.mtile b,#day{font-family:'Exo 2',system-ui,sans-serif}
 <div id="panel" class="hidden"><div class="ph"><h2 id="panel-title"></h2><button class="x" data-a="closepanel">✕</button></div><div id="panel-body"></div></div>
 <div id="sheet" class="hidden"></div>
 <div id="plantop" class="hidden">
+  <div id="pmode"><button data-a="pmode" data-id="con">🏗 Concevoir</button><button data-a="pmode" data-id="exp" id="pm-exp">📡 Exploiter</button></div>
   <div class="row" style="gap:6px"><button class="pquit" data-a="pquit">⟵ Quitter</button><div class="ptt">📐 Plan<br><span class="mut" id="pt-title"></span></div>
   <button class="pib" id="pt-undo" data-a="pundo">↶</button><button class="pib" id="pt-redo" data-a="predo">↷</button><button class="pok" id="pt-ok" data-a="pok">Valider</button></div>
-  <div id="planlayers"><button class="lodb" data-a="plod" id="pl-lod">Auto</button><button data-a="layer" data-id="spag">〰 Spaghetti</button><button data-a="layer" data-id="charge">🔥 Charge</button><button data-a="layer" data-id="desserte">◎ Desserte</button><button data-a="layer" data-id="ponts">🏗 Ponts</button><button data-a="layer" data-id="zones">🗺 Zones</button></div>
+  <div id="planlayers"><button class="lodb" data-a="plod" id="pl-lod">Auto</button></div>
+  <div id="pexp" class="hidden"><div id="pkpi"></div><div id="pviews"></div><div id="plegend"></div></div>
+  <div id="pverif" class="hidden"></div>
   <div class="cart"><b>SITE DE VALMONT</b><span>Bât. 1 · Révision · Plan RDC</span><span>Échelle 1:200 · <i>N ↑</i></span></div>
 </div>
 <div id="isof" class="hidden"><span id="isof-t">Isolement temporaire</span></div>
@@ -427,7 +461,10 @@ h2,h3,.msec,.stat b,.mtile b,#day{font-family:'Exo 2',system-ui,sans-serif}
   <div id="pb-ponts" class="hidden"></div>
   <div id="pb-nom" class="hidden"></div>
   <div id="pb-sel" class="hidden"></div>
+  <div id="pb-exp" class="hidden"></div>
 </div>
+<div id="prail" class="hidden"><button data-a="ptab" data-id="postes">▣<em>Postes</em></button><button data-a="ptab" data-id="allees">┅<em>Allées</em></button><button data-a="ptab" data-id="ponts">⇄<em>Engins</em></button><button data-a="ptab" data-id="nom">📋<em>Liste</em></button></div>
+<button id="pdiag" class="hidden" data-a="pdiag">🩺 Diagnostic <b id="pdiag-n"></b></button>
 <div id="followchip" class="hidden"><span id="fc-t"></span><button data-a="finfo">Infos</button><button id="fc-next" data-a="locnext" class="hidden">Suivant ›</button><button data-a="fstop">✕</button></div>
 <div id="toasts"></div>
 <div id="spagbar" class="hidden"></div><div id="spagpanel" class="hidden"></div>
