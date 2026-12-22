@@ -1,6 +1,6 @@
 // Service worker : met le jeu en cache pour jouer hors connexion.
 // Change CACHE à chaque nouvelle version pour forcer la mise à jour.
-const CACHE = 'gearline-demo-v4.10.5';
+const CACHE = 'gearline-demo-v4.11.0';
 const FILES = ['./', './index.html', './manifest.json',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png', './brand/logo.png', './fonts/exo2.woff', './fonts/exo2-italic.woff', './game.js'];
 
@@ -10,7 +10,7 @@ self.addEventListener('install', e => {
 
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys()
-    .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+    .then(keys => Promise.all(keys.filter(k => k !== CACHE && (k.replace(/-v[\d.]+$/, '') === CACHE.replace(/-v[\d.]+$/, '') || /^gearline-mro-/.test(k))).map(k => caches.delete(k))))   // seulement ses propres anciens caches : démo et initiation partagent la même origine
     .then(() => self.clients.claim()));
 });
 
